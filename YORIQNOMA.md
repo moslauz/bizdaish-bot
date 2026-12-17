@@ -1,10 +1,19 @@
-# Tayyorgarlik yo'riqnomasi
+# Ishga tushirish yo'riqnomasi
 
-Kod tayyor bo'lguncha quyidagilarni tayyorlab qo'ying.
+Kod, o'rnatish va sozlashning hammasi tayyor. Sizdan faqat **shaxsingiz, telefoningiz va kartangiz kerak bo'ladigan** ishlar qoladi.
+Ularni hech kim siz uchun qila olmaydi: hisoblar sizning nomingizga ochiladi, kodlar sizning telefoningizga keladi.
 
-> 🔒 **Asosiy qoida:** token, `api_hash`, parol, API kalit va server parolini **hech qachon chatga yozmang**.
-> Ularni o'zingizda (masalan, telefoningizdagi "Saved Messages"da emas, alohida xavfsiz joyda) saqlang.
-> Kod tayyor bo'lgach, ularni serverga o'zingiz kiritasiz, qanday qilishni ko'rsataman.
+**Qisqa yo'l (taxminan 30–40 daqiqa):**
+1. Bot yarating va tokenni oling (3-bo'lim) → Telegram ID'ingizni bilib oling (4-bo'lim).
+2. Oracle'da server oching va `deploy/oracle-init.sh` matnini qo'ying (7-bo'lim). Server hamma narsani o'zi o'rnatadi.
+3. Botga `/start` yozing → **🧭 Sozlash ro'yxati**. Bot qolgan hamma qadamni tugmalar bilan ko'rsatadi:
+   - userbotni ulash (`/ulash`);
+   - AI qo'shish;
+   - kanallar, yo'naltirish va manbalar;
+   - standart surat va imzo.
+
+> 🔒 **Asosiy qoida:** token, `api_hash`, parol, kod va AI kalitini **hech qachon shu chatga yozmang**.
+> Ular faqat Oracle formasiga (token) yoki o'z botingizga kiritiladi. Bot maxfiy xabarlarni saqlagach darhol o'chiradi.
 
 ---
 
@@ -25,7 +34,9 @@ Kod tayyor bo'lguncha quyidagilarni tayyorlab qo'ying.
    - App title: `Bizda ish` (ixtiyoriy nom);
    - Short name: `bizdaish`;
    - Platform: `Other`.
-5. **App api_id** (raqam) va **App api_hash** (uzun matn) chiqadi. Ikkalasini xavfsiz joyga yozib qo'ying.
+5. **App api_id** (raqam) va **App api_hash** (uzun matn) chiqadi. Ularni server ishga tushgach botga yuborasiz:
+   `/ulash` → api_id → api_hash → telefon raqam → kod → 2FA parol.
+   Kodni raqamlar orasiga harf qo'yib yuboring (masalan `1a2b3c4d5`), aks holda Telegram kodni bekor qiladi.
 
 ## 3. Bot (admin panel va joylash uchun)
 
@@ -103,8 +114,15 @@ Ro'yxatdan o'tishda karta faqat tasdiqlash uchun so'raladi (vaqtincha kichik sum
    - **Shape:** «Always Free-eligible» belgisi borlaridan **VM.Standard.A1.Flex** (ARM, 1 OCPU, 6 GB RAM).
      Agar «Out of capacity» desa, **VM.Standard.E2.1.Micro** (1 GB RAM) ni tanlang, bizning tizimga u ham yetadi;
    - **SSH keys:** «Generate a key pair for me» → **Save private key** (faylni xavfsiz saqlang, hech kimga bermang).
-5. **Create** → server ishga tushgach, **Public IP address**ni yozib oling.
-6. **Termius** (https://termius.com) → yangi host: IP manzil, foydalanuvchi `ubuntu`, kalit sifatida saqlangan private key fayli.
+5. **Show advanced options → Management → Initialization script → Paste cloud-init script**.
+   Maydonga `deploy/oracle-init.sh` faylining **butun matnini** qo'ying. Faqat ikki qatorni to'ldiring:
+   `BOT_TOKEN` (BotFather bergan token) va `ADMIN_ID` (@userinfobot bergan raqam).
+6. **Create** bosing. 5–10 daqiqadan so'ng bot sizga «✅ Tizim ishga tushdi» deb yozadi. Server sozlamasi shu bilan tugadi,
+   serverga kirish yoki buyruq yozish shart emas.
+7. Keyinchalik men kodni yangilasam, **⚙️ Sozlamalar → 🔄 Kodni yangilash** tugmasini bosasiz, tizim o'zi yangilanadi.
+
+Agar 10 daqiqadan keyin ham bot yozmasa, Oracle'da server sahifasini oching va holatini menga ayting
+(«Running» yoki boshqa). Token va kalitlarni yubormang.
 
 **Muhim — «bo'sh turgan» server:** Oracle 7 kun davomida juda kam yuklangan bepul serverlarni qaytarib olishi mumkin.
 Bizning bot kam resurs ishlatadi, shuning uchun bu xavf bor. Ikki himoya qilamiz:
@@ -116,7 +134,7 @@ Bizning bot kam resurs ishlatadi, shuning uchun bu xavf bor. Ikki himoya qilamiz
 Manbalar: https://docs.oracle.com/iaas/Content/FreeTier/resourceref.htm ,
 https://www.infoq.com/news/2026/07/oracle-cloud-free-tier-limits/
 
-**Server paroli, private key va boshqa maxfiy ma'lumotlarni chatga yozmang.** Barcha buyruqlarni men tayyor qilib beraman.
+**Private key va boshqa maxfiy ma'lumotlarni chatga yozmang.**
 
 ## 8. Standart surat
 
@@ -157,6 +175,6 @@ Admin panel ishga tushganda kiritasiz, lekin hozirdan tayyorlab qo'ysangiz qulay
 - [ ] Kanallar va bot admin qilingan
 - [ ] Jild havolasi
 - [ ] Kamida bitta AI kaliti (bot orqali qo'shiladi)
-- [ ] Oracle Cloud server (IP va SSH kalit)
+- [ ] Oracle Cloud server (cloud-init skripti bilan)
 - [ ] Standart surat
 - [ ] Hamkor kanallar ro'yxati
