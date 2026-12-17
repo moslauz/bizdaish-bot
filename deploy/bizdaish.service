@@ -1,0 +1,17 @@
+[Unit]
+Description=Bizda ish - avtonom vakansiya tizimi
+After=network-online.target
+Wants=network-online.target
+# Qayta urinishlar soni cheklanmagan
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=bizdaish
+WorkingDirectory=/opt/bizdaish
+ExecStart=/opt/bizdaish/venv/bin/python main.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
