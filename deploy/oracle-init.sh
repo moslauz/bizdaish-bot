@@ -8,7 +8,7 @@ BOT_TOKEN="BU_YERGA_BOT_TOKENI"      # @BotFather bergan token
 ADMIN_ID="BU_YERGA_TELEGRAM_ID"      # @userinfobot ko'rsatgan raqam
 
 # ------------------------------------------------------------------ quyidagini o'zgartirmang
-REPO_URL="__REPO_URL__"
+REPO_URL="https://github.com/moslauz/bizdaish-bot.git"
 set -euxo pipefail
 exec > >(tee -a /var/log/bizdaish-init.log) 2>&1
 
