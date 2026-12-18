@@ -208,10 +208,13 @@ async function routeView(ctx, [slug]) {
     if (c.chat_id === general) continue;
     rows.push([[(linked.has(c.chat_id) ? "✅ " : "▫️ ") + String(c.title || c.chat_id).slice(0, 35), `rtt:${slug}:${c.chat_id}`]]);
   }
-  if (!rows.length) rows.push([["Kanal yo'q — botni kanalga admin qiling", "ch"]]);
+  rows.push([["➕ Viloyat kanalini qo'shish", "chadd"]]);
   rows.push([["🌐 Umumiy kanalga ham: " + (rs.to_general ? "✅" : "❌"), `rtg:${slug}`]]);
   rows.push([["Viloyat: " + (rs.active ? "▶️ yoqilgan" : "⏸ o'chirilgan"), `rta:${slug}`]]);
-  await ctx.show(`🔀 <b>${rname(slug)}</b>\n\nKanalni bir bosishda ulang yoki uzing:`, kb([...rows, back("rt")]));
+  const g = general ? await ctx.db.one("SELECT title FROM channels WHERE chat_id=?", general) : null;
+  const note = (rows.length === 1 ? "\n\n❗ Hali viloyat kanali qo'shilmagan. «➕ Viloyat kanalini qo'shish»ni bosing." : "")
+    + (g ? `\n\n🌐 <b>${esc(g.title)}</b> — umumiy kanal, bu ro'yxatda ko'rinmaydi: unga postlar «Umumiy kanalga ham» orqali o'zi tushadi.` : "");
+  await ctx.show(`🔀 <b>${rname(slug)}</b>\n\nKanalni bir bosishda ulang yoki uzing:${note}`, kb([...rows, back("rt")]));
 }
 on("rt:", routeView);
 
@@ -285,7 +288,7 @@ onInput("ch_add", async (ctx, data, msg) => {
     lines.push(await registerChannel(ctx.app, chat, member));
   }
   await ctx.clearState();
-  await ctx.reply(lines.join("\n\n"), kb([[["📢 Mening kanallarim", "ch"]], [["🔀 Yo'naltirish", "rt"]]]));
+  await ctx.reply(lines.join("\n\n"), kb([[["➕ Yana qo'shish", "chadd"]], [["📢 Mening kanallarim", "ch"], ["🔀 Yo'naltirish", "rt"]]]));
 });
 
 async function channelView(ctx, [chatId]) {
