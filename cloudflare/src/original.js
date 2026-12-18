@@ -145,7 +145,8 @@ export function cleanOriginal(html, { drop = new Set(), latin = false } = {}) {
     carry = "";
   }
   if (carry) kept.push(carry);
-  const text = kept.map((l) => l.replace(/[ \t]+$/g, "")).join("\n")
+  // tekislash uchun qo'yilgan ortiqcha bo'shliqlar (nbsp) olib tashlanadi
+  const text = kept.map((l) => l.replace(/\u00a0/g, " ").replace(/[ \t]{2,}/g, " ").replace(/^[ \t]+|[ \t]+$/g, "")).join("\n")
     .replace(/\n[ \t]*(?=\n)/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   // oxiridagi faqat bezakdan iborat qatorlar (〰️〰️, ➖➖, ———) — olib tashlangan reklamaning ajratgichi
   const res = balanceTags(text).split("\n");

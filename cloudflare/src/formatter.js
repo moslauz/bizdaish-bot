@@ -7,9 +7,17 @@ export const TEXT_LIMIT = 4096;
 
 export const esc = (s) => (s == null ? "" : String(s)).trim().replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
+const NAMED = {
+  nbsp: "\u00a0", laquo: "«", raquo: "»", mdash: "—", ndash: "–", hellip: "…", rsquo: "’", lsquo: "‘",
+  ldquo: "“", rdquo: "”", apos: "'", bull: "•", middot: "·", copy: "©", reg: "®", trade: "™", times: "×",
+  euro: "€", deg: "°", shy: "", zwj: "\u200d", zwnj: "\u200c",
+};
 export function unescapeHtml(s) {
   return s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&amp;/g, "&");
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&([a-z]+);/gi, (all, n) => NAMED[n.toLowerCase()] ?? all)
+    .replace(/&amp;/g, "&");
 }
 
 /** Telegram ko'radigan uzunlik (UTF-16 birliklarida, teglarsiz). */

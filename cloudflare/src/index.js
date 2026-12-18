@@ -30,6 +30,23 @@ async function selftest(app, body) {
   return out;
 }
 
+/** Joylangan postlarni asl matndan qayta yasab, kanallarda tahrirlaydi (tuzatishlardan keyin). */
+async function rerender(app, ids) {
+  const out = [];
+  for (const id of ids.slice(0, 20)) {
+    const post = await app.db.one("SELECT * FROM posts WHERE id=?", Number(id));
+    if (!post?.data_json) { out.push([id, "yo'q"]); continue; }
+    const rawHtml = (post.raw_html || "").replace(/&amp;nbsp;/g, " ");
+    const data = JSON.parse(post.data_json);
+    if (app.db.get("keep_original")) data.original_html = await app.processor.originalHtml(rawHtml, post.raw_text, data);
+    await app.db.run("UPDATE posts SET raw_html=?, data_json=? WHERE id=?", rawHtml, JSON.stringify(data), post.id);
+    const pubs = await app.db.all("SELECT * FROM publications WHERE post_id=? AND closed=0", post.id);
+    for (const pub of pubs) await app.publisher.editPublication(pub, await app.publisher.renderFor(pub, post, data, false));
+    out.push([id, pubs.length]);
+  }
+  return out;
+}
+
 const sched = (env) => env.SCHED.get(env.SCHED.idFromName("main"));
 
 export default {
@@ -65,6 +82,7 @@ export default {
         else if (cmd === "stop") result = await (await sched(env).fetch("https://do/stop")).text();
         else if (cmd === "webhook") result = await ensureWebhook(await makeApp(env), true);
         else if (cmd === "selftest") result = await selftest(await makeApp(env), m.body);
+        else if (cmd === "rerender") result = await rerender(await makeApp(env), m.body.ids || []);
         else if (cmd === "migrate") { const app = await makeApp(env); await app.db.migrate(); result = "ok"; }
         else result = "noma'lum buyruq";
         const app = await makeApp(env);

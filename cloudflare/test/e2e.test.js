@@ -373,6 +373,8 @@ test("asl post: faqat boshqa kanallar olib tashlanadi", async () => {
   const multi = cleanOriginal("<b>Ish bor\n@boshqa_kanal\nTel 90 123 45 67</b>", { drop: new Set(["boshqa_kanal"]) });
   assert.equal(multi, "<b>Ish bor\nTel 90 123 45 67</b>");
   assert.equal(cleanOriginal("Ish bor\nTel 90 123 45 67\n\n〰️〰️〰️\n💠ISH BOR - https://t.me/addlist/x"), "Ish bor\nTel 90 123 45 67");
+  const nb = cleanOriginal(htmlToTg("Ish soati: 8:30&nbsp;&nbsp;<br/>Dam olish:Suhbat&nbsp;&nbsp;&nbsp;<br/>&nbsp;&nbsp;&nbsp;&nbsp; jarayonida &laquo;A&raquo;"));
+  assert.equal(nb, "Ish soati: 8:30\nDam olish:Suhbat\njarayonida «A»");
   // kirill → lotin (o'zbekcha)
   assert.equal(cleanOriginal("<b>Сотувчи</b> керак", { latin: true }), "<b>Sotuvchi</b> kerak");
 });
