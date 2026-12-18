@@ -13,6 +13,7 @@ export class Scheduler extends DurableObject {
 
   async fetch(req) {
     const path = new URL(req.url).pathname;
+    if (path !== "/stop") await this.ensureAlarm();
     if (path === "/run") {
       const res = await this.tick();
       return Response.json(res);
@@ -21,7 +22,6 @@ export class Scheduler extends DurableObject {
       await this.ctx.storage.deleteAlarm();
       return new Response("stopped");
     }
-    await this.ensureAlarm();
     return new Response("ok");
   }
 
@@ -32,13 +32,25 @@ export class Scheduler extends DurableObject {
   }
 
   async tick() {
+    // Oldingi qadam hali tugamagan bo'lsa (masalan, AI sekin javob bersa), ustma-ust ishlamaymiz.
+    if (this.busy && Date.now() - this.busy < 120_000) return { skipped: true };
+    this.busy = Date.now();
+    try {
+      return await this.tickInner();
+    } finally {
+      this.busy = 0;
+    }
+  }
+
+  async tickInner() {
     const n = ((await this.ctx.storage.get("n")) || 0) + 1;
     await this.ctx.storage.put("n", n);
     let res;
     try {
       const app = await makeApp(this.env);
       res = await step(app, n);
-      if (res.errors.length || n % 15 === 0) await app.db.set("sched_status", res);
+      const prev = (await this.ctx.storage.get("last"))?.errors || [];
+      if (n % 15 === 0 || JSON.stringify(prev) !== JSON.stringify(res.errors)) await app.db.set("sched_status", res);
     } catch (e) {
       console.error("tick", e);
       res = { n, at: now(), errors: [String(e.message || e)] };
