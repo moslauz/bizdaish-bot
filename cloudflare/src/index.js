@@ -12,6 +12,13 @@ async function selftest(app, body) {
   try {
     const r = await fetchChannel(body.channel || "telegram", { fetchImpl: app.fetch });
     out.tme = { title: r.title, count: r.posts.length, last: r.posts.at(-1)?.id, ms: Date.now() - t0 };
+    if (body.preview) { // oxirgi postlar asl holda qanday chiqishini ko'rish (joylanmaydi)
+      out.preview = [];
+      for (const p of r.posts.slice(-Number(body.preview))) {
+        out.preview.push({ id: p.id, html: await app.processor.originalHtml(p.html, p.text, { language: /[а-я]{4}/i.test(p.text) && !/[ўқғҳ]/i.test(p.text) ? "ru" : "uz" }) });
+      }
+      if (!body.text) return out;
+    }
   } catch (e) { out.tme = String(e.message); }
   const text = body.text || SAMPLE_VACANCY;
   const t1 = Date.now();

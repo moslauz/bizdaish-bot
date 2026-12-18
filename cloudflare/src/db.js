@@ -45,6 +45,7 @@ export const SCHEMA = [
     reject_reason TEXT,
     reject_detail TEXT,
     raw_text TEXT,
+    raw_html TEXT,                 -- asl post (Telegram HTML)
     data_json TEXT,
     text_hash TEXT,
     src_hash TEXT,                 -- hamkor matnining xeshi (tahrirni aniqlash uchun)
@@ -55,6 +56,7 @@ export const SCHEMA = [
     created_at INTEGER NOT NULL,
     UNIQUE (source_id, source_msg_id))`,
   `CREATE INDEX IF NOT EXISTS posts_hash ON posts(text_hash, created_at)`,
+  `CREATE TABLE IF NOT EXISTS tg_users (username TEXT PRIMARY KEY, kind TEXT NOT NULL, checked_at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS posts_phones ON posts(phones_key, created_at)`,
   `CREATE INDEX IF NOT EXISTS posts_status ON posts(status, created_at)`,
   `CREATE TABLE IF NOT EXISTS queue (
@@ -161,6 +163,9 @@ export class DB {
 
   async migrate() {
     await this.d1.batch(SCHEMA.map((s) => this.d1.prepare(s)));
+    for (const sql of ["ALTER TABLE posts ADD COLUMN raw_html TEXT"]) {
+      try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
+    }
     const cnt = await this.one("SELECT COUNT(*) AS c FROM wordlists");
     if (!cnt.c) {
       const stmts = [];

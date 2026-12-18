@@ -3,6 +3,7 @@ import * as F from "./filters.js";
 import { AIError } from "./ai.js";
 import { now } from "./db.js";
 import { stripSourceMentions } from "./formatter.js";
+import { cleanOriginal, textToTg, usernamesIn } from "./original.js";
 import { REGIONS, REGION_BY_SLUG, detectRegions } from "./regions.js";
 
 export const REASONS = {
@@ -35,8 +36,8 @@ export class Processor {
     let n = 0;
     for (const p of posts) {
       if (!p.text || !p.text.trim()) continue;
-      stmts.push(["INSERT OR IGNORE INTO posts(source_id, source_msg_id, region, status, raw_text, src_hash, created_at) VALUES(?,?,?,?,?,?,?)",
-        source.id, p.id, source.region, "new", p.text, F.textHash(p.text), now()]);
+      stmts.push(["INSERT OR IGNORE INTO posts(source_id, source_msg_id, region, status, raw_text, raw_html, src_hash, created_at) VALUES(?,?,?,?,?,?,?,?)",
+        source.id, p.id, source.region, "new", p.text, p.html || null, F.textHash(p.text), now()]);
       stmts.push(["INSERT INTO events(ts, kind, region, source_id) VALUES(?,?,?,?)", now(), "received", source.region, source.id]);
       n++;
     }
@@ -179,7 +180,39 @@ export class Processor {
     return detectRegions(text, await this.db.regionWords());
   }
 
+  /** Username kanalmi (bot.getChat orqali, natija keshlanadi). */
+  async kindOf(username) {
+    const row = await this.db.one("SELECT kind, checked_at FROM tg_users WHERE username=?", username);
+    if (row && now() - row.checked_at < (row.kind === "channel" ? 30 : 7) * 86400) return row.kind;
+    if (!this.bot) return "user";
+    let kind;
+    try {
+      const chat = await this.bot.call("getChat", { chat_id: "@" + username });
+      kind = ["channel", "supergroup", "group"].includes(chat.type) ? "channel" : "user";
+    } catch (e) {
+      if (e.code !== 400) return "user"; // tarmoq xatosi — keshlamaymiz
+      kind = "user"; // odam yoki bot: getChat faqat kanal/guruhni topadi
+    }
+    await this.db.run("INSERT OR REPLACE INTO tg_users(username, kind, checked_at) VALUES(?,?,?)", username, kind, now());
+    return kind;
+  }
+
+  /** Asl post: boshqa kanallar havolalari olib tashlanadi, qolgani o'zgarmaydi. */
+  async originalHtml(rawHtml, text, data) {
+    const html = rawHtml || textToTg(text);
+    const drop = new Set(await this.db.sourceUsernames());
+    let checks = 0;
+    for (const u of usernamesIn(html)) {
+      if (drop.has(u) || checks >= 8) continue;
+      checks++;
+      if ((await this.kindOf(u)) === "channel") drop.add(u);
+    }
+    return cleanOriginal(html, { drop, latin: data.language !== "ru" });
+  }
+
   async enqueue(post, data, text) {
+    if (this.db.get("keep_original")) data.original_html = await this.originalHtml(post.raw_html, text, data);
+    else delete data.original_html;
     data.salary_tag = F.salaryTag(data.salary_min, data.salary_max, data.salary_currency, data.salary_period, Number(this.db.get("usd_rate")));
     const regions = await this.targetRegions(post.region, data, text);
     const effective = regions.length === 1 ? regions[0] : post.region;

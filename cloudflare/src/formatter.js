@@ -49,7 +49,9 @@ export function render(data, region, signature, { closed = false, salaryTag = nu
     if (closed) {
       lines.push(d.language === "ru" ? "❌ <b>ВАКАНСИЯ ЗАКРЫТА</b>" : "❌ <b>VAKANSIYA YOPILDI</b>", "");
     }
-    if (d.raw_fallback) {
+    if (d.original_html) {
+      lines.push(closed ? esc(maskContacts(unescapeHtml(d.original_html.replace(/<[^>]+>/g, "")))) : d.original_html);
+    } else if (d.raw_fallback) {
       lines.push(esc(closed ? maskContacts(d.raw_fallback) : d.raw_fallback));
     } else {
       if (d.title) lines.push(`💼 <b>${esc(d.title)}</b>`);
@@ -87,6 +89,12 @@ export function render(data, region, signature, { closed = false, salaryTag = nu
   while (visibleLen(text) > limit && reqs.length) {
     reqs = reqs.slice(0, -1);
     text = build(data, reqs, 50);
+  }
+  if (visibleLen(text) > limit && data.original_html) {
+    // juda uzun (kamdan-kam): formatlashsiz qisqartiriladi
+    const raw = unescapeHtml(data.original_html.replace(/<[^>]+>/g, ""));
+    const overflow = visibleLen(text) - limit + 2;
+    return build({ ...data, original_html: esc(raw.slice(0, Math.max(0, raw.length - overflow))) + "…" }, [], null);
   }
   if (visibleLen(text) > limit && data.raw_fallback) {
     const raw = data.raw_fallback;

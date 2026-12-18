@@ -29,6 +29,7 @@ async function filtersMenu(ctx) {
     [["♻️ Takror (kun)", "set:dup_days"], ["📏 Min. uzunlik", "set:min_text_len"]],
     [["📞 Aloqa majburiy: " + (db.get("require_contact") ? "✅" : "❌"), "tg:require_contact"]],
     [["🧭 Viloyatni AI aniqlaydi: " + (db.get("ai_region") ? "✅" : "❌"), "tg:ai_region"]],
+    [["📝 Asl matn saqlanadi: " + (db.get("keep_original") ? "✅" : "❌ (shablon)"), "tg:keep_original"]],
     back(),
   ]));
 }
@@ -276,8 +277,8 @@ async function settingsMenu(ctx) {
 }
 on("se", settingsMenu);
 
-const TOGGLE_BACK = { require_contact: filtersMenu, ai_region: filtersMenu, holidays_enabled: (c) => holidaysMenu(c) };
-const TOGGLES = new Set(["paused", "require_contact", "ai_region", "holidays_enabled", "juma_enabled", "ai_enabled"]);
+const TOGGLE_BACK = { require_contact: filtersMenu, ai_region: filtersMenu, keep_original: filtersMenu, holidays_enabled: (c) => holidaysMenu(c) };
+const TOGGLES = new Set(["paused", "require_contact", "ai_region", "keep_original", "holidays_enabled", "juma_enabled", "ai_enabled"]);
 on("tg:", async (ctx, [key]) => {
   if (!TOGGLES.has(key)) return ctx.answer();
   if (key === "ai_enabled" && ctx.db.get("ai_enabled")) {

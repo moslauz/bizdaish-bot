@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS = {
   "min_text_len": 40,
   "require_contact": true,
   "ai_region": true,
+  "keep_original": true,
   "queue_ttl_hours": 24,
   "silent_source_days": 3,
   "joins_per_day": 15,

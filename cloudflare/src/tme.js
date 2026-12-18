@@ -1,5 +1,6 @@
 // Ochiq kanallarni t.me/s/<username> veb-sahifasi orqali o'qish (userbotsiz).
 import { unescapeHtml } from "./formatter.js";
+import { htmlToTg } from "./original.js";
 
 const UA = "Mozilla/5.0 (compatible; TelegramPreviewReader/1.0)";
 
@@ -46,6 +47,7 @@ export function parsePage(html) {
     posts.push({
       id: +id,
       text: textHtml ? htmlToText(textHtml) : "",
+      html: textHtml ? htmlToTg(textHtml) : "",
       date: date ? Math.floor(Date.parse(date) / 1000) : null,
       views: parseCount(/tgme_widget_message_views">([^<]+)</.exec(p)?.[1]),
       forwarded: p.includes("tgme_widget_message_forwarded_from"),

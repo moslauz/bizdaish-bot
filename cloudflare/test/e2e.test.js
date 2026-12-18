@@ -94,7 +94,7 @@ test("to'liq oqim", async () => {
   assert.deepEqual(photos.map((p) => p.chat_id).sort(), [NAMANGAN, GENERAL].sort());
   assert.match(photos[0].caption, /Sotuvchi/);
   assert.match(photos[0].caption, /Bizda ish/);
-  assert.match(photos[0].caption, /✅\n• Bepul tushlik/, "sharoitlar chiqadi");
+  assert.ok(photos[0].caption.startsWith("Sotuvchi kerak. Namangan shahri, Baraka do'koni. Oylik 5 mln so'm. Tel: +998 90 123 45 67\n"), "asl matn o'zgarmaydi");
   assert.doesNotMatch(photos[0].caption, /@partner_nam/, "hamkor nomi olib tashlanadi");
   const share = tg.byMethod("editMessageReplyMarkup").at(-1).reply_markup.inline_keyboard[0][0];
   assert.match(share.url, /^https:\/\/t\.me\/share\/url\?url=https%3A%2F%2Ft\.me%2Fbizdaish_/);
@@ -347,4 +347,32 @@ test("viloyat AI bo'yicha tanlanadi", async () => {
   assert.deepEqual(await p.targetRegions("namangan", { region_guess: "yoq_viloyat" }, ""), ["namangan"]);
   await a.db.set("ai_region", false);
   assert.deepEqual(await p.targetRegions("namangan", { region_guess: "toshkent_sh" }, ""), ["namangan"]);
+});
+
+test("shablon rejimi: sharoitlar chiqadi", async () => {
+  const { render } = await import("../src/formatter.js");
+  const html = render({ title: "Omborchi", requirements: ["19-37 yosh"], benefits: ["Bepul tushlik"], phones: ["+998 90 123 45 67"] }, "namangan", "");
+  assert.match(html, /✅\n• Bepul tushlik/);
+});
+
+test("asl post: faqat boshqa kanallar olib tashlanadi", async () => {
+  const { htmlToTg, cleanOriginal } = await import("../src/original.js");
+  const { parsePage } = await import("../src/tme.js");
+  const page = `<div class="tgme_widget_message_wrap"><div data-post="x/5"><div class="tgme_widget_message_text js-message_text" dir="auto">`
+    + `<i class="emoji" style="background-image:url('x')"><b>🔥</b></i> <b>Omborchi</b> kerak!<br/><br/>Oylik: 5 mln<br/>`
+    + `📞 +998 91 182 88 88 <a href="https://t.me/hr_ali">@hr_ali</a><br/>`
+    + `<a href="https://docs.google.com/forms/abc">ARIZA</a><br/><br/><br/>`
+    + `💠ISH BOR - <a href="https://t.me/addlist/Nro">https://t.me/addlist/Nro</a><br/>Kanalimizga obuna bo&#39;ling 👉 @boshqa_kanal<br/>`
+    + `<a href="?q=%23ish">#ish</a></div></div></div>`;
+  const [p] = parsePage(page);
+  assert.equal(p.html, htmlToTg(`<i class="emoji" style="background-image:url('x')"><b>🔥</b></i> <b>Omborchi</b> kerak!<br/><br/>Oylik: 5 mln<br/>📞 +998 91 182 88 88 <a href="https://t.me/hr_ali">@hr_ali</a><br/><a href="https://docs.google.com/forms/abc">ARIZA</a><br/><br/><br/>💠ISH BOR - <a href="https://t.me/addlist/Nro">https://t.me/addlist/Nro</a><br/>Kanalimizga obuna bo&#39;ling 👉 @boshqa_kanal<br/><a href="?q=%23ish">#ish</a>`));
+  const out = cleanOriginal(p.html, { drop: new Set(["boshqa_kanal"]) });
+  assert.equal(out, '🔥 <b>Omborchi</b> kerak!\n\nOylik: 5 mln\n📞 +998 91 182 88 88 <a href="https://t.me/hr_ali">@hr_ali</a>\n'
+    + '<a href="https://docs.google.com/forms/abc">ARIZA</a>\n\n#ish');
+  // ko'p qatorli qalin matnning bir qatori tashlansa ham teglar buzilmaydi
+  const multi = cleanOriginal("<b>Ish bor\n@boshqa_kanal\nTel 90 123 45 67</b>", { drop: new Set(["boshqa_kanal"]) });
+  assert.equal(multi, "<b>Ish bor\nTel 90 123 45 67</b>");
+  assert.equal(cleanOriginal("Ish bor\nTel 90 123 45 67\n\n〰️〰️〰️\n💠ISH BOR - https://t.me/addlist/x"), "Ish bor\nTel 90 123 45 67");
+  // kirill → lotin (o'zbekcha)
+  assert.equal(cleanOriginal("<b>Сотувчи</b> керак", { latin: true }), "<b>Sotuvchi</b> kerak");
 });

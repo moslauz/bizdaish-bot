@@ -1,7 +1,7 @@
 // Kanallarga joylash: navbat, interval, tanaffuslar, yopilgan va tahrirlangan vakansiyalar.
 import * as F from "./filters.js";
 import { now } from "./db.js";
-import { CAPTION_LIMIT, TEXT_LIMIT, render } from "./formatter.js";
+import { CAPTION_LIMIT, TEXT_LIMIT, render, visibleLen } from "./formatter.js";
 import { TgError } from "./tg.js";
 import { Defer } from "./processor.js";
 
@@ -100,7 +100,9 @@ export class Publisher {
     const post = await this.db.one("SELECT * FROM posts WHERE id=?", postId);
     const data = JSON.parse(post.data_json);
     const signature = ch.signature || this.db.get("signature") || "";
-    const image = ch.image_file_id || this.db.get("image_file_id");
+    let image = ch.image_file_id || this.db.get("image_file_id");
+    // asl matn surat ostiga sig'masa (1024 belgi) — mazmun qisqarmasin, surat'siz matn sifatida chiqadi
+    if (image && data.original_html && visibleLen(render(data, post.region, signature, { salaryTag: data.salary_tag, limit: TEXT_LIMIT })) > CAPTION_LIMIT) image = null;
     const text = render(data, post.region, signature, { salaryTag: data.salary_tag, limit: image ? CAPTION_LIMIT : TEXT_LIMIT });
     let msg;
     try {
@@ -178,14 +180,14 @@ export class Publisher {
     }
   }
 
-  async onSourceEdited(sourceId, msgId, text, processor) {
+  async onSourceEdited(sourceId, msgId, text, processor, html = null) {
     const post = await this.db.one("SELECT * FROM posts WHERE source_id=? AND source_msg_id=?", sourceId, msgId);
     if (!post) return;
     const newHash = F.textHash(text);
     if (newHash === post.src_hash) return;
     await this.db.run("UPDATE posts SET src_hash=? WHERE id=?", newHash, post.id);
     if (post.status === "new") {
-      await this.db.run("UPDATE posts SET raw_text=? WHERE id=?", text, post.id);
+      await this.db.run("UPDATE posts SET raw_text=?, raw_html=? WHERE id=?", text, html, post.id);
       return;
     }
     if (!["queued", "published"].includes(post.status)) return;
@@ -201,7 +203,8 @@ export class Publisher {
     const old = post.data_json ? JSON.parse(post.data_json) : {};
     data.salary_tag = F.salaryTag(data.salary_min, data.salary_max, data.salary_currency, data.salary_period, Number(this.db.get("usd_rate")));
     if (data.region_guess == null) data.region_guess = old.region_guess ?? null;
-    await this.db.run("UPDATE posts SET data_json=?, raw_text=?, text_hash=? WHERE id=?", JSON.stringify(data), text, F.textHash(text), post.id);
+    if (this.db.get("keep_original")) data.original_html = await processor.originalHtml(html, text, data);
+    await this.db.run("UPDATE posts SET data_json=?, raw_text=?, raw_html=?, text_hash=? WHERE id=?", JSON.stringify(data), text, html, F.textHash(text), post.id);
     for (const pub of await this.db.all("SELECT * FROM publications WHERE post_id=? AND closed=0", post.id)) {
       await this.editPublication(pub, await this.renderFor(pub, post, data, false));
     }

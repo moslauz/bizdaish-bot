@@ -135,7 +135,7 @@ export class Poller {
       const p = byId.get(id);
       if (!p) { deleted.push(id); continue; }
       if (p.text && F.textHash(p.text) !== o.src_hash) {
-        await this.publisher.onSourceEdited(s.id, id, p.text, this.processor);
+        await this.publisher.onSourceEdited(s.id, id, p.text, this.processor, p.html);
         changes++;
       }
     }

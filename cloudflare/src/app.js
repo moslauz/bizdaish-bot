@@ -8,7 +8,7 @@ import { Processor } from "./processor.js";
 import { Publisher } from "./publisher.js";
 import { Bot } from "./tg.js";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 export const ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member"];
 
 export async function sha256hex(s) {
@@ -42,6 +42,7 @@ export async function makeApp(env, { fetchImpl = fetch } = {}) {
   const notify = makeNotifier(env, db, bot);
   const ai = new AI(db, env, notify, fetchImpl);
   const processor = new Processor(db, ai, notify);
+  processor.bot = bot;
   const publisher = new Publisher(db, bot, notify);
   const poller = new Poller(db, processor, publisher, notify, fetchImpl);
   const admins = () => adminIds(env, db);
