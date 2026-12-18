@@ -111,7 +111,7 @@ export class FakeAI {
       is_vacancy: !/reklama emas|tabrik/i.test(text), halal_ok: !haram, scam_suspected: false,
       reject_reason: haram ? "spirtli ichimlik" : "", language: ru ? "ru" : "uz", title,
       employer: "Baraka", location: "Namangan", salary_text: "5 000 000 so'm", salary_min: 5000000, salary_max: 5000000,
-      salary_currency: "UZS", salary_period: "month", schedule: "09:00-18:00", requirements: ["Tajriba"],
+      salary_currency: "UZS", salary_period: "month", schedule: "09:00-18:00", requirements: ["Tajriba"], benefits: ["Bepul tushlik"],
       phones: phone ? [phone] : [], usernames: [], links: [], profession: "Sotuvchi", region_guess: null,
     };
     return { choices: [{ message: { content: JSON.stringify(data) }, finish_reason: "stop" }] };

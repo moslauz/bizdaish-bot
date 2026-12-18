@@ -250,8 +250,14 @@ export function verifyContacts(data, text, srcUsers) {
   const origUsers = new Set(F.extractUsernames(text));
   data.usernames = (data.usernames || []).map((u) => u.replace(/^@/, "")).filter((u) => origUsers.has(u.toLowerCase()) && !srcUsers.has(u.toLowerCase())).map((u) => "@" + u);
   const low = text.toLowerCase();
+  const users = new Set(data.usernames.map((u) => u.slice(1).toLowerCase()));
   data.links = (data.links || []).filter((l) => {
-    const ll = (l || "").toLowerCase();
-    return ll && low.includes(ll) && ![...srcUsers].some((s) => ll.includes("t.me/" + s));
+    const ll = (l || "").toLowerCase().replace(/\/+$/, "");
+    if (!ll || !low.includes(ll)) return false;
+    // papka (addlist), taklif havolalari va hamkor kanali — reklama, aloqa emas
+    if (/(?:t|telegram)\.me\/(?:addlist\/|\+|joinchat\/)/.test(ll)) return false;
+    if ([...srcUsers].some((s) => ll.includes("t.me/" + s))) return false;
+    const m = /(?:t|telegram)\.me\/([a-z][\w]{3,31})$/.exec(ll);
+    return !(m && users.has(m[1])); // @username allaqachon bor — takrorlamaymiz
   }).slice(0, 2);
 }

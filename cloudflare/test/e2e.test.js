@@ -94,6 +94,7 @@ test("to'liq oqim", async () => {
   assert.deepEqual(photos.map((p) => p.chat_id).sort(), [NAMANGAN, GENERAL].sort());
   assert.match(photos[0].caption, /Sotuvchi/);
   assert.match(photos[0].caption, /Bizda ish/);
+  assert.match(photos[0].caption, /✅\n• Bepul tushlik/, "sharoitlar chiqadi");
   assert.doesNotMatch(photos[0].caption, /@partner_nam/, "hamkor nomi olib tashlanadi");
   const share = tg.byMethod("editMessageReplyMarkup").at(-1).reply_markup.inline_keyboard[0][0];
   assert.match(share.url, /^https:\/\/t\.me\/share\/url\?url=https%3A%2F%2Ft\.me%2Fbizdaish_/);
@@ -273,4 +274,14 @@ test("oldin admin qilingan kanalni qo'lda qo'shish", async () => {
   assert.match(tg.last("sendMessage").text, /Yangi kanal ulandi: <b>Yopiq kanal/);
   a = await app();
   assert.deepEqual((await a.db.all("SELECT chat_id FROM channels ORDER BY chat_id")).map((r) => r.chat_id), [-1007, -1005]);
+});
+
+test("aloqa havolalari tozalanadi", async () => {
+  const { verifyContacts } = await import("../src/processor.js");
+  const text = "Tel +998 91 182 88 88 @imir8888\nISH BOR - https://t.me/addlist/NroUp1QHGOU0ODMy\nhttps://t.me/imir8888\nhttps://t.me/+AbCdEf\nhttps://t.me/partner_ch\nhttps://imir.uz/vakansiya";
+  const d = { phones: ["+998 91 182 88 88"], usernames: ["@imir8888"],
+    links: ["https://t.me/addlist/NroUp1QHGOU0ODMy", "https://t.me/imir8888", "https://t.me/+AbCdEf", "https://t.me/partner_ch", "https://imir.uz/vakansiya"] };
+  verifyContacts(d, text, new Set(["partner_ch"]));
+  assert.deepEqual(d.links, ["https://imir.uz/vakansiya"]);
+  assert.deepEqual(d.usernames, ["@imir8888"]);
 });

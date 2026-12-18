@@ -56,6 +56,11 @@ def render(data: dict, region: str, signature: str, closed: bool = False, salary
                 lines.append("")
                 lines.append("📋")
                 lines.extend("• " + esc(_cut(r, req_len)) for r in reqs_)
+            bens = [r for r in (data.get("benefits") or []) if r and r.strip()][:6]
+            if bens:
+                lines.append("")
+                lines.append("✅")
+                lines.extend("• " + esc(_cut(r, req_len)) for r in bens)
             contacts = _contacts(data)
             if contacts and not closed:
                 lines.append("")

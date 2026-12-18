@@ -55,6 +55,11 @@ export function render(data, region, signature, { closed = false, salaryTag = nu
         lines.push("", "📋");
         for (const r of reqs_) lines.push("• " + esc(cut(r, reqLen)));
       }
+      const bens = (d.benefits || []).filter((r) => r && r.trim()).slice(0, 6);
+      if (bens.length) {
+        lines.push("", "✅");
+        for (const r of bens) lines.push("• " + esc(cut(r, reqLen)));
+      }
       const c = contacts(d);
       if (c && !closed) lines.push("", `📞 ${c}`);
     }

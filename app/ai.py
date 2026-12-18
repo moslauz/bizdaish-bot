@@ -24,7 +24,9 @@ log = logging.getLogger(__name__)
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 HALAL_RULES = """\
-The channel owner follows Islamic rules strictly. Policy: if in doubt, reject (halal_ok=false).
+The channel owner follows Islamic rules strictly. Policy: if in doubt whether the job falls into one of the
+categories below, reject (halal_ok=false). Use halal_ok=false only for these categories; an unclear employer,
+an unclear job or signs of fraud go to scam_suspected, not to halal_ok.
 Not allowed (halal_ok=false) — the job, the employer's business, or the advertised product involves:
 - alcohol (bars, liquor/wine/beer shops, production, serving alcohol);
 - gambling: bookmakers, casinos, betting, lotteries;
@@ -57,7 +59,9 @@ Rules:
 7. Never invent information. If a field is not in the post, return an empty string / empty list / null.
 8. Contacts: copy phone numbers, @usernames and links exactly as in the post. Do not include the partner
    channel's own username, channel promo links, or "subscribe to our channel" lines.
-9. requirements: at most 6 short items (requirements, duties, conditions).
+9. requirements: at most 6 short items about the candidate and the work (requirements, duties, who is not accepted).
+   benefits: at most 6 short items the employer offers (free transport, meals, dormitory, official employment,
+   days off, training, bonuses). Do not drop such conditions: put each one in benefits.
 10. profession: one Uzbek Latin word or two joined by underscore naming the profession category,
     e.g. Haydovchi, Sotuvchi, Oshpaz, Buxgalter, IT, Ofitsiant, Quruvchi, O'qituvchi, Tikuvchi, Kuryer, Menejer.
 11. salary: salary_min / salary_max as plain numbers in the stated currency (e.g. "5 mln" -> 5000000,
@@ -84,6 +88,7 @@ class PostAnalysis(BaseModel):
     salary_period: Optional[Literal["month", "day", "hour", "piece", "other"]]
     schedule: str
     requirements: list[str]
+    benefits: list[str] = []
     phones: list[str]
     usernames: list[str]
     links: list[str]

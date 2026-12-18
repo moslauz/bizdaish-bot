@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import logging
 from typing import Awaitable, Callable
 
@@ -134,10 +135,18 @@ class Processor:
         data["usernames"] = users
         low = text.lower()
         links = []
+        user_keys = {u.lstrip("@").lower() for u in users}
         for link in data.get("links") or []:
-            l_low = link.lower()
-            if l_low and l_low in low and not any(("t.me/" + s) in l_low for s in source_usernames):
-                links.append(link)
+            l_low = link.lower().rstrip("/")
+            if not l_low or l_low not in low or any(("t.me/" + s) in l_low for s in source_usernames):
+                continue
+            # papka (addlist), taklif havolalari — reklama; @username bilan takror — kerak emas
+            if re.search(r"(?:t|telegram)\.me/(?:addlist/|\+|joinchat/)", l_low):
+                continue
+            m = re.search(r"(?:t|telegram)\.me/([a-z][\w]{3,31})$", l_low)
+            if m and m.group(1) in user_keys:
+                continue
+            links.append(link)
         data["links"] = links[:2]
 
     async def handle_new(self, source: dict, msg_id: int, text: str) -> None:
