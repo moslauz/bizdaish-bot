@@ -264,6 +264,8 @@ DEFAULT_WORDS: dict[str, list[str]] = {
         "cho'chqa", "свинина", "свинин",
         # tungi klub, hostes, eskort
         "tungi klub", "ночной клуб", "hostes", "хостес", "eskort", "эскорт", "karaoke", "караоке",
+        "massaj", "masaj", "массаж", "sauna", "сауна", "spa ", "spa-", "спа ", "spa-салон", "intim", "интим",
+        "erotik", "эрот", "striptiz", "стриптиз", "raqqosa", "танцовщиц",
         # fol, sehr
         "folbin", "fol ochish", "гадалка", "ekstrasens", "экстрасенс", "sehr", "магия",
         # foizli kredit, banklar, mikromoliya

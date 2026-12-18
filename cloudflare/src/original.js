@@ -155,6 +155,11 @@ export function cleanOriginal(html, { drop = new Set(), latin = false } = {}) {
     const tags = tagsOnly(res.pop());
     if (tags && res.length) res[res.length - 1] += tags;
   }
+  // boshidagi mazmunsiz qatorlar (yolg'iz "#", bezak) — olib tashlangan heshteg/havolaning qoldig'i
+  while (res.length > 1 && !hasContent(res[0])) {
+    const tags = tagsOnly(res.shift());
+    if (tags) res[0] = tags + res[0];
+  }
   return balanceTags(res.join("\n")).replace(/^\s+|\s+$/g, "");
 }
 

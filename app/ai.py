@@ -31,7 +31,10 @@ Not allowed (halal_ok=false) — the job, the employer's business, or the advert
 - alcohol (bars, liquor/wine/beer shops, production, serving alcohol);
 - gambling: bookmakers, casinos, betting, lotteries;
 - pork;
-- night clubs, hostesses, escort, karaoke;
+- night clubs, hostesses, escort, karaoke, dancers;
+- massage of any kind (masseur/masseuse, "massajist", "massajiska"), spa, sauna, "wellness/health centres"
+  (sog'lomlashtirish markazi) hiring young women, and any job with physical contact with clients or intimate services;
+- jobs aimed at young women with late-night hours, appearance/age requirements and unusually high pay for vague work;
 - fortune telling, magic, psychics;
 - interest-based lending: banks (any job at a conventional bank), microfinance, microloans, pawnshops, credit/loan ads;
 - tobacco, cigarettes, vapes, hookah, nos (naswar);

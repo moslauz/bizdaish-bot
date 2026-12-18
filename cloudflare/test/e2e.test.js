@@ -378,3 +378,15 @@ test("asl post: faqat boshqa kanallar olib tashlanadi", async () => {
   // kirill → lotin (o'zbekcha)
   assert.equal(cleanOriginal("<b>Сотувчи</b> керак", { latin: true }), "<b>Sotuvchi</b> kerak");
 });
+
+test("massaj va shunga o'xshash ishlar rad etiladi; boshidagi yolg'iz # olib tashlanadi", async () => {
+  const { cleanOriginal } = await import("../src/original.js");
+  const { findWord } = await import("../src/filters.js");
+  const { DEFAULT_WORDS } = await import("../src/defaults.js");
+  const text = "🏢 Ish joyi: Sogʻlomlashtirish markazi\n • Kerakli ishchi - Massajiska\n • Jinsi - ayol va qizlar";
+  assert.equal(findWord(DEFAULT_WORDS.halal, text), "massaj");
+  assert.equal(findWord(DEFAULT_WORDS.halal, "Требуется массажистка"), "массаж");
+  const html = '#ish_bor <a href="https://t.me/vib_uz">@vib_uz</a>\n#\n🏢 Ish joyi: Do\'kon\n • Sotuvchi';
+  const out = cleanOriginal(html, { drop: new Set(["vib_uz"]) });
+  assert.ok(out.startsWith("🏢 Ish joyi"), out);
+});
