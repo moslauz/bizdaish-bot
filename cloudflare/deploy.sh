@@ -24,7 +24,8 @@ META=$(cat <<JSON
   {"type":"ai","name":"AI"},
   {"type":"d1","name":"DB","id":"$D1_ID"},
   {"type":"durable_object_namespace","name":"SCHED","class_name":"Scheduler"},
-  {"type":"plain_text","name":"PUBLIC_URL","text":"$PUBLIC_URL"}
+  {"type":"plain_text","name":"PUBLIC_URL","text":"$PUBLIC_URL"},
+  {"type":"service","name":"KQ","service":"kanalqidiruv"}
  ],
  "keep_bindings":["secret_text"],
  "observability":{"enabled":true}}

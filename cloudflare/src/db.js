@@ -163,7 +163,9 @@ export class DB {
 
   async migrate() {
     await this.d1.batch(SCHEMA.map((s) => this.d1.prepare(s)));
-    for (const sql of ["ALTER TABLE posts ADD COLUMN raw_html TEXT"]) {
+    for (const sql of ["ALTER TABLE posts ADD COLUMN raw_html TEXT", "ALTER TABLE sources ADD COLUMN auto INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE sources ADD COLUMN kq_miss INTEGER NOT NULL DEFAULT 0",
+      "CREATE TABLE IF NOT EXISTS source_skip (username TEXT PRIMARY KEY, added_at INTEGER NOT NULL)"]) {
       try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
     }
     const cnt = await this.one("SELECT COUNT(*) AS c FROM wordlists");

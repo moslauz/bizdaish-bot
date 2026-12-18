@@ -7,6 +7,7 @@ import { localDayStart, localNow } from "./publisher.js";
 import { rname } from "./regions.js";
 import { TgError, kb } from "./tg.js";
 import { fetchChannel } from "./tme.js";
+import { kqSync } from "./kqsync.js";
 
 export const HOLIDAYS = {
   ramazon_boshi: ["Ramazon oyining boshlanishi", 9, 1],
@@ -35,8 +36,9 @@ export function holidayKb(key, year) {
 }
 
 export class Jobs {
-  constructor(db, bot, notify, publisher, { fetchImpl = fetch, budget = 35, admins = () => [] } = {}) {
+  constructor(db, bot, notify, publisher, { fetchImpl = fetch, budget = 35, admins = () => [], kq = null } = {}) {
     this.db = db;
+    this.kq = kq;
     this.admins = admins;
     this.bot = bot;
     this.notify = notify;
@@ -79,6 +81,7 @@ export class Jobs {
       ["usd", 12 * 3600, () => this.usdRate()],
       ["views", 6 * 3600, () => this.updateViews()],
       ["purge", 12 * 3600, () => this.purge()],
+      ["kq", 3600, () => kqSync(this)],
     ];
     for (const [name, every, fn] of steps) {
       if (this.left < 5) break;

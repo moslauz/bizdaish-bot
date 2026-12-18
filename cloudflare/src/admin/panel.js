@@ -4,6 +4,7 @@ import { REGIONS, rname } from "../regions.js";
 import { TmeError, fetchChannel, parseRef } from "../tme.js";
 import { back, confirm, esc, kb, mainMenu, on, onCommand, onInput, parseIntIn, regionsGrid, toHtml } from "./core.js";
 import { setupSummary } from "./setup.js";
+import { kqExclude } from "../kqsync.js";
 
 const PAGE = 10;
 
@@ -144,7 +145,8 @@ async function sourceView(ctx, [sid]) {
     `📡 <b>${esc(s.title || "@" + s.username)}</b>`,
     `Havola: https://t.me/${s.username}`,
     `Viloyat: ${rname(s.region)}`,
-    `Holat: ${statusText}`, "",
+    `Holat: ${statusText}`,
+    ...(s.auto ? ["🤖 Kanal qidiruvdan avtomatik qo'shilgan (o'chirilsa qayta qo'shilmaydi)"] : []), "",
     "<b>Oxirgi 30 kun:</b>",
     `📥 Kelgan: ${st.r || 0}  ✅ O'tgan: ${st.p || 0}  🚫 Rad/takror: ${st.rj || 0}`,
   ].join("\n");
@@ -156,6 +158,14 @@ async function sourceView(ctx, [sid]) {
   await ctx.show(text, kb([...rows, back(`rg:${s.region}`)]));
 }
 on("sv:", sourceView);
+
+on("kqx:", async (ctx, [sid]) => {
+  const s = await kqExclude(ctx.db, sid);
+  await ctx.answer(s ? `@${s.username} olib tashlandi` : "Allaqachon olib tashlangan");
+  // bosilgan tugmani xabardan olib tashlaymiz
+  const rows = (ctx.msg?.reply_markup?.inline_keyboard || []).map((r) => r.filter((b) => b.callback_data !== `kqx:${sid}`)).filter((r) => r.length);
+  try { await ctx.bot.call("editMessageReplyMarkup", { chat_id: ctx.chatId, message_id: ctx.msg.message_id, reply_markup: { inline_keyboard: rows } }); } catch { /* */ }
+});
 
 on("sp:", async (ctx, [sid]) => {
   await ctx.db.run("UPDATE sources SET active=1-active, next_poll_at=0 WHERE id=?", Number(sid));
@@ -176,7 +186,8 @@ on("smv:", async (ctx, [sid, slug]) => {
 });
 on("sd:", async (ctx, [sid]) => ctx.show("🗑 Rostdan ham bu manba o'chirilsinmi?", confirm(`sdy:${sid}`, `sv:${sid}`)));
 on("sdy:", async (ctx, [sid]) => {
-  const s = await ctx.db.one("SELECT region FROM sources WHERE id=?", Number(sid));
+  const s = await ctx.db.one("SELECT region, auto FROM sources WHERE id=?", Number(sid));
+  if (s?.auto) await kqExclude(ctx.db, sid); // avtomatik manba — qayta qo'shilmasin
   await ctx.db.run("DELETE FROM sources WHERE id=?", Number(sid));
   await ctx.answer("O'chirildi");
   await regionView(ctx, [s ? s.region : "butun"]);
