@@ -172,8 +172,9 @@ export class Processor {
   }
 
   async targetRegions(region, data, text) {
-    if (region !== "butun") return [region];
     const g = data.region_guess;
+    // vakansiya boshqa viloyat haqida bo'lsa (AI aniqlagan) — o'sha viloyat kanaliga
+    if (region !== "butun") return [this.db.get("ai_region") && g && g !== "butun" && g !== region && REGION_BY_SLUG[g] ? g : region];
     if (g && REGION_BY_SLUG[g] && g !== "butun") return [g];
     return detectRegions(text, await this.db.regionWords());
   }

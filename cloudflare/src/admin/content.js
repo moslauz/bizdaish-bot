@@ -28,6 +28,7 @@ async function filtersMenu(ctx) {
     [["⛔ Qora ro'yxat", "bl"]],
     [["♻️ Takror (kun)", "set:dup_days"], ["📏 Min. uzunlik", "set:min_text_len"]],
     [["📞 Aloqa majburiy: " + (db.get("require_contact") ? "✅" : "❌"), "tg:require_contact"]],
+    [["🧭 Viloyatni AI aniqlaydi: " + (db.get("ai_region") ? "✅" : "❌"), "tg:ai_region"]],
     back(),
   ]));
 }
@@ -275,8 +276,8 @@ async function settingsMenu(ctx) {
 }
 on("se", settingsMenu);
 
-const TOGGLE_BACK = { require_contact: filtersMenu, holidays_enabled: (c) => holidaysMenu(c) };
-const TOGGLES = new Set(["paused", "require_contact", "holidays_enabled", "juma_enabled", "ai_enabled"]);
+const TOGGLE_BACK = { require_contact: filtersMenu, ai_region: filtersMenu, holidays_enabled: (c) => holidaysMenu(c) };
+const TOGGLES = new Set(["paused", "require_contact", "ai_region", "holidays_enabled", "juma_enabled", "ai_enabled"]);
 on("tg:", async (ctx, [key]) => {
   if (!TOGGLES.has(key)) return ctx.answer();
   if (key === "ai_enabled" && ctx.db.get("ai_enabled")) {
@@ -336,20 +337,108 @@ on("sei", (ctx) => ctx.ask("image", "🖼 Standart suratni yuboring (rasm sifati
 onInput("image", (ctx, data, msg) => saveImage(ctx, msg, "image_file_id", "se"));
 
 // --------------------------------------------------------------------- tugmalar
-on("seb", async (ctx) => {
-  const lines = ["🔘 <b>Post ostidagi tugmalar</b>", ""];
-  (ctx.db.get("buttons") || []).forEach((row, i) => lines.push(`${i + 1}-qator: ` + row.map((b) =>
-    `${esc(b.text)} → ${b.url === "{share}" ? "(post havolasi)" : (esc(b.url) || "❗ havola yo'q")}`).join(" | ")));
-  lines.push("", "Havolasi bo'sh tugma ko'rsatilmaydi.",
-    "«Boshqa viloyatlar» uchun jild havolasini (t.me/addlist/...), «E'lon berish» uchun profilingiz havolasini (t.me/username) kiriting.");
-  await ctx.show(lines.join("\n"), kb([[["✏️ Tugmalarni o'zgartirish", "sebe"]], back("se")]));
+// Post ostida uchta qat'iy tugma: ↗️ Ulashish (avtomatik), 📢 Boshqa viloyatlar, 📝 E'lon berish.
+const BTN_SHARE = "↗️ Ulashish", BTN_REGIONS = "📢 Boshqa viloyatlar", BTN_AD = "📝 E'lon berish";
+
+export function readButtons(db) {
+  const all = (db.get("buttons") || []).flat();
+  const find = (re) => all.find((b) => re.test(b.text || ""));
+  return {
+    share: all.some((b) => b.url === "{share}"),
+    regions: find(/viloyat/i)?.url || "",
+    ad: find(/e.?lon/i)?.url || "",
+  };
+}
+
+export async function writeButtons(db, { share, regions, ad }) {
+  const rows = [];
+  if (share) rows.push([{ text: BTN_SHARE, url: "{share}" }]);
+  const second = [];
+  if (regions) second.push({ text: BTN_REGIONS, url: regions });
+  if (ad) second.push({ text: BTN_AD, url: ad });
+  if (second.length) rows.push(second);
+  await db.set("buttons", rows);
+}
+
+/** "@user", "t.me/x", "https://..." -> to'liq havola; "-" -> ""; yaroqsiz -> null. */
+export function normLink(text) {
+  const t = String(text || "").trim();
+  if (t === "-") return "";
+  let m = /^@([A-Za-z][\w]{3,31})$/.exec(t);
+  if (m) return "https://t.me/" + m[1];
+  if (/^(?:t|telegram)\.me\/\S+$/i.test(t)) return "https://" + t;
+  if (/^https?:\/\/[^\s]+\.[^\s]+$/i.test(t)) return t;
+  return null;
+}
+
+const signatureFolder = (db) => (/https:\/\/t\.me\/addlist\/[\w-]+/.exec(db.get("signature") || "") || [])[0] || "";
+
+async function buttonsView(ctx) {
+  if ((await ctx.state())?.action === "btn_url") await ctx.clearState();
+  const b = readButtons(ctx.db);
+  const show = (u) => (u ? esc(u) : "❗ havola yo'q — tugma ko'rinmaydi");
+  await ctx.show([
+    "🔘 <b>Post ostidagi tugmalar</b>", "",
+    `${BTN_SHARE}: ${b.share ? "✅ yoqilgan (post havolasi o'zi qo'yiladi)" : "❌ o'chirilgan"}`,
+    `${BTN_REGIONS}: ${show(b.regions)}`,
+    `${BTN_AD}: ${show(b.ad)}`,
+  ].join("\n"), kb([
+    [[`${BTN_SHARE}: ${b.share ? "✅" : "❌"}`, "sbs"]],
+    [["✏️ " + BTN_REGIONS, "sbr"]],
+    [["✏️ " + BTN_AD, "sba"]],
+    back("se"),
+  ]));
+}
+on("seb", buttonsView);
+on("sbs", async (ctx) => {
+  const b = readButtons(ctx.db);
+  await writeButtons(ctx.db, { ...b, share: !b.share });
+  await buttonsView(ctx);
 });
-on("sebe", (ctx) => {
-  const cur = (ctx.db.get("buttons") || []).map((row) => row.map((b) => `${b.text} | ${b.url}`).join(" ;; ")).join("\n");
-  return ctx.ask("buttons", "Tugmalarni quyidagi formatda yuboring. Har bir qator — tugmalar qatori; bir qatordagi tugmalar "
-    + "<code>;;</code> bilan ajratiladi. Ulashish tugmasi uchun havola o'rniga <code>{share}</code> yozing.\n\n"
-    + `Hozirgi:\n<code>${esc(cur)}</code>`);
+
+on("sbr", async (ctx) => {
+  const rows = [];
+  const folder = signatureFolder(ctx.db);
+  if (folder) rows.push([["📁 Imzodagi kanallar jildi", "sbq:f"]]);
+  const g = ctx.db.get("general_channel_id");
+  const gc = g ? await ctx.db.one("SELECT username, title FROM channels WHERE chat_id=?", g) : null;
+  if (gc?.username) rows.push([[`🌐 ${String(gc.title).slice(0, 30)}`, "sbq:g"]]);
+  rows.push([["🚫 Tugmani olib tashlash", "sbq:x"]], back("seb"));
+  await ctx.setState({ action: "btn_url", which: "regions" });
+  await ctx.show(`✏️ <b>${BTN_REGIONS}</b>\n\nPastdan tanlang yoki havola yuboring: kanallar jildi (t.me/addlist/...) yoki kanal @username'i.`, kb(rows));
 });
+on("sba", async (ctx) => {
+  const rows = [];
+  const admin = ctx.db.get("admin_id");
+  let me = null;
+  try { me = admin ? await ctx.bot.call("getChat", { chat_id: admin }) : null; } catch { /* */ }
+  if (me?.username) rows.push([[`👤 Mening profilim (@${me.username})`, `sbq:p:${me.username}`]]);
+  rows.push([["🚫 Tugmani olib tashlash", "sbq:x"]], back("seb"));
+  await ctx.setState({ action: "btn_url", which: "ad" });
+  await ctx.show(`✏️ <b>${BTN_AD}</b>\n\nE'lon beruvchilar kimga yozsin? Pastdan tanlang yoki @username / havola yuboring.`, kb(rows));
+});
+on("sbq:", async (ctx, [kind, arg]) => {
+  const st = (await ctx.state()) || {};
+  if (st.action !== "btn_url") return buttonsView(ctx);
+  let url = "";
+  if (kind === "f") url = signatureFolder(ctx.db);
+  else if (kind === "g") {
+    const gc = await ctx.db.one("SELECT username FROM channels WHERE chat_id=?", ctx.db.get("general_channel_id"));
+    url = gc?.username ? "https://t.me/" + gc.username : "";
+  } else if (kind === "p") url = "https://t.me/" + arg;
+  await writeButtons(ctx.db, { ...readButtons(ctx.db), [st.which]: url });
+  await ctx.clearState();
+  await ctx.answer(url ? "Saqlandi" : "Olib tashlandi");
+  await buttonsView(ctx);
+});
+onInput("btn_url", async (ctx, data, msg) => {
+  const url = normLink(msg.text);
+  if (url == null) return ctx.reply("Havola tushunilmadi. Masalan: <code>@bizdaishuz</code> yoki <code>https://t.me/addlist/...</code>");
+  await writeButtons(ctx.db, { ...readButtons(ctx.db), [data.which]: url });
+  await ctx.clearState();
+  await ctx.reply(url ? "✅ Saqlandi." : "✅ Tugma olib tashlandi.", kb([[["🔘 Tugmalar", "seb"]]]));
+});
+
 export function parseButtons(text, sep = ";;") {
   const rows = [];
   for (const line of String(text || "").split("\n")) {
@@ -366,12 +455,6 @@ export function parseButtons(text, sep = ";;") {
   }
   return rows;
 }
-onInput("buttons", async (ctx, data, msg) => {
-  const rows = parseButtons(msg.text);
-  await ctx.db.set("buttons", rows);
-  await ctx.clearState();
-  await ctx.reply(`✅ ${rows.flat().length} ta tugma saqlandi.`, kb([back("seb")]));
-});
 
 // --------------------------------------------------------------------- bayramlar
 async function holidaysMenu(ctx) {

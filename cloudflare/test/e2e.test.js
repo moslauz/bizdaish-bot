@@ -299,3 +299,52 @@ test("ariza formasi havolasi aloqa sifatida qabul qilinadi", async () => {
   const html = render(d, "namangan", "");
   assert.match(html, /🔗 <a href="https:\/\/docs\.google\.com\/forms\/d\/e\/1FAIpQLSd\/viewform\?usp=header">Ariza to'ldirish<\/a>/);
 });
+
+test("post tugmalari: bir bosishda sozlash", async () => {
+  const { env, tg, fetchImpl } = makeEnv();
+  const app = async () => makeApp(env, { fetchImpl });
+  const send = async (u) => handleUpdate(await app(), u);
+  await send(msg(ADMIN, "/start " + (await app()).db.get("claim_code")));
+  tg.chats = { [String(ADMIN)]: { id: ADMIN, type: "private", username: "ega_admin" } };
+  let a = await app();
+  await a.db.set("signature", '👉<a href="https://t.me/addlist/8UfMb3-hOew1NDAy"><b>Obuna bo\'ling</b></a>');
+  await a.db.set("buttons", []);
+  const btns = async () => (await app()).db.get("buttons");
+  await send(cbq(ADMIN, "seb"));
+  await send(cbq(ADMIN, "sbs"));
+  assert.deepEqual(await btns(), [[{ text: "↗️ Ulashish", url: "{share}" }]]);
+  await send(cbq(ADMIN, "sbr"));
+  const pick = tg.calls.filter((c) => c.reply_markup).at(-1).reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
+  assert.ok(pick.includes("sbq:f"), "imzodagi jild taklif qilinadi");
+  await send(cbq(ADMIN, "sbq:f"));
+  await send(cbq(ADMIN, "sba"));
+  await send(cbq(ADMIN, "sbq:p:ega_admin"));
+  assert.deepEqual(await btns(), [
+    [{ text: "↗️ Ulashish", url: "{share}" }],
+    [{ text: "📢 Boshqa viloyatlar", url: "https://t.me/addlist/8UfMb3-hOew1NDAy" }, { text: "📝 E'lon berish", url: "https://t.me/ega_admin" }],
+  ]);
+  // qo'lda havola yuborish
+  await send(cbq(ADMIN, "sba"));
+  await send(msg(ADMIN, "@reklama_admin"));
+  assert.equal((await btns())[1][1].url, "https://t.me/reklama_admin");
+  await send(cbq(ADMIN, "sba"));
+  await send(msg(ADMIN, "salom"));
+  assert.match(tg.last("sendMessage").text, /tushunilmadi/);
+  await send(cbq(ADMIN, "seb")); // orqaga qaytganda holat tozalanadi
+  a = await app();
+  assert.equal(await a.db.one("SELECT 1 AS x FROM fsm WHERE user_id=?", ADMIN), null);
+  const mk = a.publisher.markup("https://t.me/bizdaishuz/5");
+  assert.equal(mk.inline_keyboard.length, 2);
+  assert.match(mk.inline_keyboard[0][0].url, /^https:\/\/t\.me\/share\/url\?url=/);
+});
+
+test("viloyat AI bo'yicha tanlanadi", async () => {
+  const { env, fetchImpl } = makeEnv();
+  const a = await makeApp(env, { fetchImpl });
+  const p = a.processor;
+  assert.deepEqual(await p.targetRegions("namangan", { region_guess: "toshkent_sh" }, ""), ["toshkent_sh"]);
+  assert.deepEqual(await p.targetRegions("namangan", { region_guess: null }, ""), ["namangan"]);
+  assert.deepEqual(await p.targetRegions("namangan", { region_guess: "yoq_viloyat" }, ""), ["namangan"]);
+  await a.db.set("ai_region", false);
+  assert.deepEqual(await p.targetRegions("namangan", { region_guess: "toshkent_sh" }, ""), ["namangan"]);
+});
