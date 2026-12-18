@@ -40,6 +40,19 @@ export function extractPhones(text) {
   return out;
 }
 
+/** Aloqa sifatida yaroqli tashqi havolalar (ariza formasi, sayt). Telegram havolalari bu yerga kirmaydi. */
+export function extractLinks(text) {
+  const out = [];
+  for (const m of (text || "").matchAll(/https?:\/\/[^\s\]\)<>"]+/gi)) {
+    let u = m[0].replace(/[.,;!?]+$/, "");
+    if (/^https?:\/\/(?:www\.)?(?:t|telegram)\.me\//i.test(u)) continue;
+    const i = u.indexOf("http", 8); // yopishib qolgan takror havolalar
+    if (i > 0) u = u.slice(0, i);
+    if (!out.includes(u)) out.push(u);
+  }
+  return out;
+}
+
 export function extractUsernames(text) {
   const out = [];
   const all = [...(text || "").matchAll(USERNAME_RE), ...(text || "").matchAll(TME_RE)];

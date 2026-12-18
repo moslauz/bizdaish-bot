@@ -63,7 +63,10 @@ Rules:
    benefits: at most 6 short items the employer offers (free transport, meals, dormitory, official employment,
    days off, training, bonuses). Do not drop such conditions: put each one in benefits.
 10. profession: one Uzbek Latin word or two joined by underscore naming the profession category,
-    e.g. Haydovchi, Sotuvchi, Oshpaz, Buxgalter, IT, Ofitsiant, Quruvchi, O'qituvchi, Tikuvchi, Kuryer, Menejer.
+    e.g. Haydovchi, Sotuvchi, Oshpaz, Buxgalter, IT, Ofitsiant, Quruvchi, O'qituvchi, Tikuvchi, Kuryer, Menejer,
+    Omborchi (warehouse, loading, order picking), Yuk_tashuvchi, Farrosh, Qorovul, Operator, Kassir, Shifokor,
+    Hamshira, Usta, Elektrik, Payvandchi, Novvoy, Dizayner, Marketolog, HR, Ishchi. Pick the category of the
+    actual work described, not a similar-sounding one; for several different positions use the first one.
 11. salary: salary_min / salary_max as plain numbers in the stated currency (e.g. "5 mln" -> 5000000,
     "500$" -> 500 with USD). salary_period: month, day, hour, piece or other. salary_text: the salary as
     a short human-readable string, e.g. "5 000 000 – 7 000 000 so'm".

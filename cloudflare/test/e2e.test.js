@@ -285,3 +285,17 @@ test("aloqa havolalari tozalanadi", async () => {
   assert.deepEqual(d.links, ["https://imir.uz/vakansiya"]);
   assert.deepEqual(d.usernames, ["@imir8888"]);
 });
+
+test("ariza formasi havolasi aloqa sifatida qabul qilinadi", async () => {
+  const { verifyContacts } = await import("../src/processor.js");
+  const { render } = await import("../src/formatter.js");
+  const F = await import("../src/filters.js");
+  const form = "https://docs.google.com/forms/d/e/1FAIpQLSd/viewform?usp=header";
+  const text = `SKLADga xodimlar kerak\nARIZA TO'LDIRING\n[havola: ${form}${form}]\n[havola: ${form}]\n💠ISH BOR - https://t.me/addlist/Nro`;
+  assert.deepEqual(F.extractLinks(text), [form]);
+  const d = { phones: [], usernames: [], links: [], language: "uz", title: "Omborchi" };
+  verifyContacts(d, text, new Set());
+  assert.deepEqual(d.links, [form]);
+  const html = render(d, "namangan", "");
+  assert.match(html, /🔗 <a href="https:\/\/docs\.google\.com\/forms\/d\/e\/1FAIpQLSd\/viewform\?usp=header">Ariza to'ldirish<\/a>/);
+});

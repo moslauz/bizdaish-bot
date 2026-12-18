@@ -151,7 +151,7 @@ export class Processor {
     const srcUsers = await this.db.sourceUsernames();
     const phones = F.extractPhones(text);
     const users = F.extractUsernames(text).filter((u) => !srcUsers.has(u));
-    if (this.db.get("require_contact") && !phones.length && !users.length) return this.reject(post, "no_contact");
+    if (this.db.get("require_contact") && !phones.length && !users.length && !F.extractLinks(text).length) return this.reject(post, "no_contact");
     const thash = F.textHash(text);
     const pkey = F.phonesKey(phones);
     const fkey = F.titleKey(F.firstLine(text));
@@ -253,11 +253,13 @@ export function verifyContacts(data, text, srcUsers) {
   const users = new Set(data.usernames.map((u) => u.slice(1).toLowerCase()));
   data.links = (data.links || []).filter((l) => {
     const ll = (l || "").toLowerCase().replace(/\/+$/, "");
-    if (!ll || !low.includes(ll)) return false;
+    if (!ll || !low.includes(ll) || !/^https?:\/\//.test(ll)) return false;
     // papka (addlist), taklif havolalari va hamkor kanali — reklama, aloqa emas
     if (/(?:t|telegram)\.me\/(?:addlist\/|\+|joinchat\/)/.test(ll)) return false;
     if ([...srcUsers].some((s) => ll.includes("t.me/" + s))) return false;
     const m = /(?:t|telegram)\.me\/([a-z][\w]{3,31})$/.exec(ll);
     return !(m && users.has(m[1])); // @username allaqachon bor — takrorlamaymiz
   }).slice(0, 2);
+  // AI havolani tushirib qoldirgan, boshqa aloqa ham yo'q — matndagi ariza/sayt havolasini olamiz
+  if (!data.phones.length && !data.usernames.length && !data.links.length) data.links = F.extractLinks(text).slice(0, 1);
 }

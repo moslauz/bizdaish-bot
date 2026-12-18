@@ -23,7 +23,12 @@ function contacts(data) {
     if (u && !u.startsWith("@") && !u.startsWith("http") && !u.includes("t.me")) u = "@" + u;
     parts.push(esc(u));
   }
-  for (const l of data.links || []) parts.push(esc(l));
+  for (const l of data.links || []) {
+    let host = "";
+    try { host = new URL(l).hostname.replace(/^www\./, ""); } catch { continue; }
+    const label = /docs\.google\.com\/forms|forms\.gle/i.test(l) ? (data.language === "ru" ? "Анкета" : "Ariza to'ldirish") : host;
+    parts.push(`🔗 <a href="${esc(l).replace(/"/g, "&quot;")}">${esc(label)}</a>`);
+  }
   return parts.filter(Boolean).join(", ");
 }
 
