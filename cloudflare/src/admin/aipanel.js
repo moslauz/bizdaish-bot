@@ -122,7 +122,7 @@ on("aim:", async (ctx, [id]) => {
 });
 const validModel = (m) => m && m.length <= 200 && !/\s/.test(m);
 onInput("ai_model", async (ctx, data, msg) => {
-  const model = (msg.text || "").trim();
+  const model = (msg.text || "").trim().replace(/^models\//, "");
   if (!validModel(model)) return ctx.reply("Model nomi bo'sh joysiz bo'lishi kerak, masalan: <code>gemini-2.5-flash</code>");
   await ctx.db.run("UPDATE ai_providers SET model=?, skip_until=0 WHERE id=?", model, data.pid);
   await ctx.clearState();
@@ -193,7 +193,7 @@ onInput("ai_add_key", async (ctx, data, msg) => {
   await ctx.reply(`🧠 Model nomini yuboring.\n${hint}\n\n<i>Bekor qilish: /cancel</i>`);
 });
 onInput("ai_add_model", async (ctx, data, msg) => {
-  let model = (msg.text || "").trim();
+  let model = (msg.text || "").trim().replace(/^models\//, "");
   if (model === "+" && data.model) model = data.model;
   if (model === "+" || !validModel(model)) return ctx.reply("Model nomini bo'sh joysiz yuboring.");
   const same = (await ctx.db.all("SELECT name FROM ai_providers")).filter((p) => p.name === data.name || p.name.startsWith(data.name + " ")).length;

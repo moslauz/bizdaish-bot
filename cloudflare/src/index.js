@@ -101,6 +101,8 @@ export default {
         else if (cmd === "selftest") result = await selftest(await makeApp(env), m.body);
         else if (cmd === "rerender") result = await rerender(await makeApp(env), m.body.ids || []);
         else if (cmd === "remove") result = await removePosts(await makeApp(env), m.body.ids || [], m.body.reason);
+        else if (cmd === "aitest") { const app = await makeApp(env); await app.ai.load(); result = await app.ai.test(Number(m.body.id)); }
+        else if (cmd === "ailist") { const app = await makeApp(env); result = await app.ai.listModels(Number(m.body.id)); }
         else if (cmd === "migrate") { const app = await makeApp(env); await app.db.migrate(); result = "ok"; }
         else result = "noma'lum buyruq";
         const app = await makeApp(env);

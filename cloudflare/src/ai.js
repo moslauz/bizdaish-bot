@@ -7,7 +7,7 @@ import { AD_SCHEMA, POST_SCHEMA, SYSTEM_PROMPT } from "./prompt.js";
 export const KINDS = {
   workers_ai: { title: "Cloudflare Workers AI (bepul)", model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", vision: false },
   claude: { title: "Claude (Anthropic)", model: "claude-opus-5-5", vision: true },
-  gemini: { title: "Google Gemini", model: "gemini-2.5-flash", vision: true, base: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  gemini: { title: "Google Gemini", model: "gemini-3.5-flash-lite", vision: true, base: "https://generativelanguage.googleapis.com/v1beta/openai" },
   openai: { title: "OpenAI-mos API", model: "", vision: false },
 };
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
@@ -255,6 +255,7 @@ export class AI {
         method: "POST",
         headers: { Authorization: `Bearer ${p.api_key}`, "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(30000), // sekin javob — keyingi xizmatga o'tiladi
       });
       return [r.status, await r.text()];
     } catch (e) {
@@ -281,10 +282,18 @@ export class AI {
       await this.db.run("UPDATE ai_providers SET no_json_mode=1 WHERE id=?", p.id);
       [status, raw] = await this.postOpenai(p, body);
     }
+    if (status === 400 && /developer instruction|system (role|message|instruction)/i.test(raw)) {
+      // model tizim ko'rsatmasini qabul qilmaydi — ko'rsatma foydalanuvchi xabariga qo'shiladi
+      const sys = body.messages.shift().content;
+      const u = body.messages[0];
+      u.content = Array.isArray(u.content) ? [{ type: "text", text: sys }, ...u.content] : sys + "\n\n" + u.content;
+      [status, raw] = await this.postOpenai(p, body);
+    }
     if (status === 401 || status === 403) throw new ProviderError(`API kaliti noto'g'ri yoki ruxsat yo'q (${status})`, 3600, true);
     if (status === 404) throw new ProviderError(`Model yoki manzil topilmadi (404): ${raw.slice(0, 150)}`, 3600, true);
     if (status === 429) throw new ProviderError("limit tugadi (429)", 600);
     if (status === 402) throw new ProviderError("hisobda mablag' tugagan (402)", 3600, true);
+    if (status === 503 || status === 524 || status === 529) throw new ProviderError(`xizmat band (${status}), 5 daqiqadan keyin qayta uriniladi`, 300);
     if (status >= 400) throw new ProviderError(`API xatosi ${status}: ${raw.slice(0, 200)}`, status >= 500 ? 60 : 600);
     let choice;
     try { choice = JSON.parse(raw).choices[0]; } catch { throw new ProviderError(`kutilmagan javob: ${raw.slice(0, 150)}`); }
@@ -356,7 +365,14 @@ export class AI {
       if (r.status >= 400) throw new AIError(`${r.status}: ${raw.slice(0, 150)}`);
       const d = JSON.parse(raw);
       const items = d.data || d.models || [];
-      return items.map((m) => String(m.id || m.name)).sort();
+      let names = items.map((m) => String(m.id || m.name).replace(/^models\//, ""));
+      if (p.kind === "gemini") {
+        // faqat matn yozadigan Gemini modellari; tavsiya etilganlar birinchi
+        names = names.filter((n) => /^gemini-/.test(n) && !/embedding|tts|image|audio|live|veo|imagen/.test(n));
+        const rank = (n) => (n === "gemini-2.5-flash" ? 0 : n === "gemini-2.5-flash-lite" ? 1 : /flash/.test(n) && !/preview|exp/.test(n) ? 2 : /preview|exp/.test(n) ? 4 : 3);
+        return names.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+      }
+      return names.sort();
     } catch (e) {
       if (e instanceof AIError) throw e;
       throw new AIError(`ro'yxatni olib bo'lmadi: ${e.message || e}`);
