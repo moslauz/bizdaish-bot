@@ -1,0 +1,71 @@
+// Worker kirish nuqtasi: Telegram webhook, boshqaruv navbati, taymer.
+import { ensureWebhook, makeApp, webhookSecret } from "./app.js";
+import { handleUpdate } from "./admin/router.js";
+import { SAMPLE_VACANCY } from "./ai.js";
+import { fetchChannel } from "./tme.js";
+export { Scheduler } from "./scheduler.js";
+
+/** Sozlashdan oldin tekshiruv: t.me o'qish va AI tahlili (natija D1 ga yoziladi). */
+async function selftest(app, body) {
+  const out = {};
+  const t0 = Date.now();
+  try {
+    const r = await fetchChannel(body.channel || "telegram", { fetchImpl: app.fetch });
+    out.tme = { title: r.title, count: r.posts.length, last: r.posts.at(-1)?.id, ms: Date.now() - t0 };
+  } catch (e) { out.tme = String(e.message); }
+  const text = body.text || SAMPLE_VACANCY;
+  const t1 = Date.now();
+  try {
+    out.check = await app.processor.checkText(text);
+    out.ai = await app.ai.analyze(text, "Namangan viloyati");
+  } catch (e) { out.ai_error = String(e.message); }
+  out.ai_ms = Date.now() - t1;
+  return out;
+}
+
+const sched = (env) => env.SCHED.get(env.SCHED.idFromName("main"));
+
+export default {
+  async fetch(req, env, ctx) {
+    const url = new URL(req.url);
+    if (url.pathname === "/tg" && req.method === "POST") {
+      if (!env.BOT_TOKEN) return new Response("no token", { status: 503 });
+      const secret = await webhookSecret(env.BOT_TOKEN);
+      if (req.headers.get("X-Telegram-Bot-Api-Secret-Token") !== secret) return new Response("forbidden", { status: 403 });
+      let update;
+      try { update = await req.json(); } catch { return new Response("bad", { status: 400 }); }
+      const app = await makeApp(env);
+      try {
+        await handleUpdate(app, update);
+      } catch (e) {
+        console.error("update", e);
+      }
+      ctx.waitUntil(sched(env).fetch("https://do/kick").catch(() => {}));
+      return new Response("ok");
+    }
+    if (url.pathname === "/") return new Response("Bizda ish bot ishlayapti ✅", { headers: { "content-type": "text/plain; charset=utf-8" } });
+    return new Response("not found", { status: 404 });
+  },
+
+  // Boshqaruv navbati (bizdaish-ctl): o'rnatish va tekshirish buyruqlari.
+  async queue(batch, env) {
+    for (const m of batch.messages) {
+      const cmd = m.body?.cmd;
+      try {
+        let result;
+        if (cmd === "kick") result = await (await sched(env).fetch("https://do/kick")).text();
+        else if (cmd === "run") result = await (await sched(env).fetch("https://do/run")).json();
+        else if (cmd === "stop") result = await (await sched(env).fetch("https://do/stop")).text();
+        else if (cmd === "webhook") result = await ensureWebhook(await makeApp(env), true);
+        else if (cmd === "selftest") result = await selftest(await makeApp(env), m.body);
+        else if (cmd === "migrate") { const app = await makeApp(env); await app.db.migrate(); result = "ok"; }
+        else result = "noma'lum buyruq";
+        const app = await makeApp(env);
+        await app.db.set("ctl_result", { cmd, at: Date.now(), result });
+      } catch (e) {
+        try { const app = await makeApp(env); await app.db.set("ctl_result", { cmd, at: Date.now(), error: String(e.stack || e) }); } catch { /* */ }
+      }
+      m.ack();
+    }
+  },
+};

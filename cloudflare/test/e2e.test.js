@@ -1,0 +1,244 @@
+// To'liq oqim sinovi: egani belgilash → kanal ulash → manba qo'shish → post olish → AI → joylash →
+// tahrir va o'chirish → rad etish → AI limiti → reklama → rejali ishlar → barcha menyular.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { makeApp, step } from "../src/app.js";
+import { handleUpdate } from "../src/admin/router.js";
+import { toHijri } from "../src/jobs.js";
+import { parseWhen } from "../src/admin/ads.js";
+import { localNow } from "../src/publisher.js";
+import { cbq, makeEnv, msg } from "./helpers.js";
+
+const ADMIN = 777;
+const GENERAL = -1001, NAMANGAN = -1002;
+
+test("to'liq oqim", async () => {
+  const { env, tme, tg, ai, fetchImpl } = makeEnv();
+  const app = async () => makeApp(env, { fetchImpl });
+  const send = async (u) => handleUpdate(await app(), u);
+  const run = async (n) => step(await app(), n);
+
+  // ---- egani belgilash (claim kodi bilan)
+  let a = await app();
+  const code = a.db.get("claim_code");
+  assert.match(code, /^[0-9a-f]{8}$/);
+  await send(msg(ADMIN, "/start noto'g'ri"));
+  assert.equal((await app()).db.get("admin_id"), null);
+  await send(msg(ADMIN, "/start " + code));
+  a = await app();
+  assert.equal(a.db.get("admin_id"), ADMIN);
+  assert.equal(a.db.get("claim_code"), null);
+  await send(msg(999, "/start"));
+  assert.match(tg.last("sendMessage").text, /faqat administrator/);
+
+  // ---- webhook o'rnatiladi, AI avtomatik qo'shiladi
+  await a.db.set("night_start", "00:00"); await a.db.set("night_end", "00:00"); await a.db.set("juma_enabled", false);
+  await a.db.set("image_file_id", "PHOTO1");
+  await a.db.set("signature", "<b>Bizda ish</b>");
+  let r = await run(1);
+  assert.deepEqual(r.errors, []);
+  assert.equal(tg.last("setWebhook").url, "https://bizdaish.example.workers.dev/tg");
+  assert.ok(tg.last("setWebhook").secret_token.length >= 32);
+  a = await app();
+  await a.ai.load();
+  assert.equal(a.ai.active.length, 1);
+  assert.equal(a.ai.active[0].kind, "workers_ai");
+
+  // ---- bot kanallarga admin qilinadi
+  const member = (id, title, username) => ({ update_id: 1, my_chat_member: { chat: { id, type: "channel", title, username },
+    new_chat_member: { status: "administrator", can_post_messages: true, can_edit_messages: true } } });
+  await send(member(GENERAL, "Bizda ish UZ", "bizdaish_uz"));
+  await send(member(NAMANGAN, "Bizda ish Namangan", "bizdaish_namangan"));
+  a = await app();
+  assert.equal(a.db.get("general_channel_id"), GENERAL, "birinchi kanal umumiy bo'ladi");
+  assert.equal((await a.db.all("SELECT * FROM channels")).length, 2);
+
+  // ---- yo'naltirish: Namangan → kanal
+  await send(cbq(ADMIN, "rt:namangan"));
+  await send(cbq(ADMIN, `rtt:namangan:${NAMANGAN}`));
+  assert.deepEqual(await (await app()).db.routesFor("namangan"), [NAMANGAN]);
+
+  // ---- manba qo'shish (ochiq, yopiq havola, mavjud bo'lmagan)
+  tme.add("partner_nam", "Namangan ishlari");
+  tme.post("partner_nam", 10, "Eski post, olinmasligi kerak. Tel +998 90 111 22 33");
+  await send(cbq(ADMIN, "sa:namangan"));
+  await send(msg(ADMIN, "@partner_nam, https://t.me/+AbCdEf123, @yoq_kanal"));
+  let out = tg.last("sendMessage").text;
+  assert.match(out, /1 ta qo'shildi/);
+  assert.match(out, /yopiq kanal havolasi/);
+  assert.match(out, /yoq_kanal/);
+  a = await app();
+  const src = await a.db.one("SELECT * FROM sources WHERE username='partner_nam'");
+  assert.equal(src.title, "Namangan ishlari");
+  assert.equal(src.last_id, 10);
+  assert.equal(await a.db.one("SELECT * FROM fsm WHERE user_id=?", ADMIN), null);
+
+  // ---- hamkor yangi vakansiya joylaydi
+  tme.post("partner_nam", 11, "Sotuvchi kerak. Namangan shahri, Baraka do'koni. Oylik 5 mln so'm. Tel: +998 90 123 45 67 @partner_nam");
+  tme.post("partner_nam", 12, "Kazino uchun diler kerak. Oylik yuqori. Tel: +998 91 555 44 33");
+  tme.post("partner_nam", 13, "Bugun havo yaxshi");
+  await a.db.run("UPDATE sources SET next_poll_at=0");
+  r = await run(3); // poll
+  assert.equal(r.polled, 3);
+  r = await run(4); // process + publish
+  a = await app();
+  const posts = await a.db.all("SELECT * FROM posts ORDER BY source_msg_id");
+  assert.equal(posts.find((p) => p.source_msg_id === 11).status, "queued");
+  const rej = posts.find((p) => p.source_msg_id === 12);
+  assert.equal(rej.status, "rejected");
+  assert.equal(rej.reject_reason, "halal");
+  assert.equal(posts.find((p) => p.source_msg_id === 13).reject_reason, "short");
+  r = await run(5);
+  const photos = tg.byMethod("sendPhoto");
+  assert.equal(photos.length, 2, "umumiy va viloyat kanaliga");
+  assert.deepEqual(photos.map((p) => p.chat_id).sort(), [NAMANGAN, GENERAL].sort());
+  assert.match(photos[0].caption, /Sotuvchi/);
+  assert.match(photos[0].caption, /Bizda ish/);
+  assert.doesNotMatch(photos[0].caption, /@partner_nam/, "hamkor nomi olib tashlanadi");
+  const share = tg.byMethod("editMessageReplyMarkup").at(-1).reply_markup.inline_keyboard[0][0];
+  assert.match(share.url, /^https:\/\/t\.me\/share\/url\?url=https%3A%2F%2Ft\.me%2Fbizdaish_/);
+  a = await app();
+  assert.equal((await a.db.one("SELECT status FROM posts WHERE source_msg_id=11")).status, "published");
+
+  // ---- hamkor postni tahrirlaydi → bizdagi post yangilanadi
+  tme.edit("partner_nam", 11, "Sotuvchi kerak. Namangan shahri. Oylik 7 mln so'm. Tel: +998 90 123 45 67");
+  tg.clear();
+  await (await app()).db.run("UPDATE sources SET next_check_at=0");
+  await run(2); // checkChanges + jobs
+  assert.equal(tg.byMethod("editMessageCaption").length, 2);
+
+  // ---- hamkor postni o'chiradi → "Vakansiya yopildi", kontaktlar yashiriladi
+  tme.post("partner_nam", 14, "Haydovchi kerak, B toifa. Oylik 6 mln. Tel +998 93 222 11 00");
+  tme.remove("partner_nam", 11);
+  a = await app();
+  await a.db.run("UPDATE sources SET next_check_at=0");
+  tg.clear();
+  await run(8);
+  const closed = tg.byMethod("editMessageCaption");
+  assert.equal(closed.length, 2);
+  assert.match(closed[0].caption, /yopildi/i);
+  assert.doesNotMatch(closed[0].caption, /123 45 67/);
+  a = await app();
+  assert.equal((await a.db.one("SELECT status FROM posts WHERE source_msg_id=11")).status, "closed");
+
+  // ---- AI limiti tugaydi → postlar kutib turadi (tekshiruvsiz chiqmaydi)
+  ai.quota = true;
+  await a.db.run("UPDATE sources SET next_poll_at=0");
+  await run(9);   // poll: 14 kiritiladi
+  await run(10);  // process: AI ishlamaydi
+  a = await app();
+  assert.equal((await a.db.one("SELECT status FROM posts WHERE source_msg_id=14")).status, "new");
+  assert.ok(a.db.get("ai_defer_until") > 0);
+  assert.ok(tg.byMethod("sendMessage").some((m) => /AI hozir ishlamayapti/.test(m.text)));
+  ai.quota = false;
+  await a.db.set("ai_defer_until", 0);
+  await a.db.run("UPDATE ai_providers SET skip_until=0");
+  await run(13);
+  a = await app();
+  assert.equal((await a.db.one("SELECT status FROM posts WHERE source_msg_id=14")).status, "queued");
+
+  // ---- manba yopilib qoldi → admin ogohlantiriladi
+  tme.closed.add("partner_nam");
+  await a.db.run("UPDATE sources SET next_poll_at=0");
+  tg.clear();
+  await run(15);
+  a = await app();
+  assert.match((await a.db.one("SELECT error FROM sources")).error, /preview/);
+  assert.ok(tg.byMethod("sendMessage").some((m) => /o'qilmayapti/.test(m.text)));
+  tme.closed.delete("partner_nam");
+
+  // ---- reklama: halollik (so'z), AI, tugmalar, kanallar, vaqt, pin, o'chirish
+  await send(cbq(ADMIN, "adn"));
+  await send(msg(ADMIN, "Pivo zavodiga marhamat!"));
+  assert.match(tg.last("sendMessage").text, /halollik filtridan o'tmadi/);
+  await send(cbq(ADMIN, "adn"));
+  await send(msg(ADMIN, "Yangi o'quv markazi ochildi! Ingliz tili kurslari.", { message_id: 4242 }));
+  assert.match(tg.last("sendMessage").text, /2\/6/);
+  await send(msg(ADMIN, "Yozilish | t.me/markaz_admin"));
+  await send(cbq(ADMIN, "adch:all"));
+  await send(cbq(ADMIN, "adch:ok"));
+  await send(msg(ADMIN, "hozir"));
+  await send(msg(ADMIN, "2"));
+  await send(msg(ADMIN, "0"));
+  await send(msg(ADMIN, "O'quv markazi"));
+  a = await app();
+  const ad = await a.db.one("SELECT * FROM ads");
+  assert.equal(ad.status, "scheduled");
+  assert.equal(ad.from_message_id, 4242);
+  assert.deepEqual(JSON.parse(ad.buttons_json), [[{ text: "Yozilish", url: "https://t.me/markaz_admin" }]]);
+  assert.equal(JSON.parse(ad.channels_json).length, 2);
+  tg.clear();
+  await a.db.set("job_times", {});
+  await run(17); // jobs
+  assert.equal(tg.byMethod("copyMessage").length, 2);
+  assert.equal(tg.byMethod("pinChatMessage").length, 2);
+  a = await app();
+  assert.equal((await a.db.one("SELECT status FROM ads")).status, "running");
+
+  // ---- rejali ishlar: dollar kursi, kunlik hisobot
+  assert.equal(a.db.get("usd_rate"), 12850.5);
+  await a.db.set("report_time", "00:00");
+  await a.db.set("job_times", {});
+  tg.clear();
+  await run(20);
+  assert.ok(tg.byMethod("sendMessage").some((m) => /Kunlik hisobot/.test(m.text)));
+
+  // ---- barcha menyular xatosiz ochiladi
+  const screens = ["m", "status", "rg", "rg:namangan", `sv:${src.id}`, "rt", "ch", `cv:${GENERAL}`, `cv:${NAMANGAN}`,
+    "fl", "wl:stop", "wl:halal", "bl", "hl", "rj", `rjv:${rej.id}`, "q", "st", "st7", "st30", "stp", "sts", "stu",
+    "se", "seb", "hol", "emg", "ad", "adh", `adv:${ad.id}`, "adp", "ai", "aia", "aiv:1", "setup"];
+  for (const s of screens) {
+    tg.clear();
+    await send(cbq(ADMIN, s));
+    const shown = [...tg.byMethod("editMessageText"), ...tg.byMethod("sendMessage")];
+    assert.ok(shown.length, `menyu ochilmadi: ${s}`);
+    assert.ok(!shown.some((m) => /⚠️ Xato/.test(m.text)), `menyuda xato: ${s}: ${shown.map((m) => m.text).join(" | ")}`);
+  }
+
+  // ---- AI qo'shish: kalit xabari o'chiriladi
+  tg.clear();
+  await send(cbq(ADMIN, "aia:groq"));
+  await send(msg(ADMIN, "gsk_test_key_1234567890", { message_id: 9001 }));
+  assert.ok(tg.byMethod("deleteMessage").some((c) => c.message_id === 9001), "kalit xabari o'chirilishi kerak");
+  await send(msg(ADMIN, "+"));
+  a = await app();
+  const groq = await a.db.one("SELECT * FROM ai_providers WHERE name='Groq'");
+  assert.equal(groq.model, "llama-3.3-70b-versatile");
+  assert.equal(groq.base_url, "https://api.groq.com/openai/v1");
+
+  // ---- sozlamalar: son kiritish va xato qiymat
+  await send(cbq(ADMIN, "set:dup_days"));
+  await send(msg(ADMIN, "abc"));
+  assert.match(tg.last("sendMessage").text, /1 dan 60 gacha/);
+  await send(msg(ADMIN, "10"));
+  assert.equal((await app()).db.get("dup_days"), 10);
+
+  // ---- imzo HTML formatda saqlanadi
+  await send(cbq(ADMIN, "ses"));
+  await send(msg(ADMIN, "Bizda ish kanali", { entities: [{ type: "bold", offset: 0, length: 9 }, { type: "text_link", offset: 10, length: 6, url: "https://t.me/bizdaish_uz" }] }));
+  assert.equal((await app()).db.get("signature"), '<b>Bizda ish</b> <a href="https://t.me/bizdaish_uz">kanali</a>');
+
+  // ---- tungi tanaffusda post chiqmaydi
+  a = await app();
+  await a.db.set("night_start", "00:00"); await a.db.set("night_end", "23:59");
+  assert.equal(a.publisher.pauseReason(), "Tungi tanaffus");
+});
+
+test("kirill → lotin", async () => {
+  const F = await import("../src/filters.js");
+  assert.equal(F.cyrToLat("Ойлик 6 млн сўм, Қўқон шаҳри, поезд"), "Oylik 6 mln so'm, Qo'qon shahri, poyezd");
+  const d = F.latinizeData({ title: "Ҳайдовчи", phones: ["+998 90 123"], requirements: ["Тажриба"] });
+  assert.deepEqual(d, { title: "Haydovchi", phones: ["+998 90 123"], requirements: ["Tajriba"] });
+});
+
+test("hijriy sana va vaqtni o'qish", () => {
+  assert.deepEqual(toHijri("2026-03-20"), { y: 1447, m: 10, d: 1 });
+  assert.deepEqual(toHijri("2026-05-27"), { y: 1447, m: 12, d: 10 });
+  const base = Date.UTC(2026, 11, 18, 10, 0) / 1000; // 15:00 Toshkent
+  assert.equal(localNow(base).hm, "15:00");
+  assert.equal(localNow(parseWhen("18:30", base)).hm, "18:30");
+  assert.equal(parseWhen("10:00", base) - base, 19 * 3600, "o'tgan vaqt — ertaga");
+  const t = localNow(parseWhen("25.12 10:00", base));
+  assert.equal(`${t.d}.${t.mo} ${t.hm}`, "25.12 10:00");
+  assert.equal(parseWhen("xato", base), null);
+});

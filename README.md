@@ -3,12 +3,15 @@
 Hamkor Telegram kanallaridan vakansiyalarni o'qiydi. Har birini filtr va AI orqali tekshiradi (halollik, firibgarlik, takror),
 bir xil shablonga keltiradi va 14 ta viloyat kanali hamda 1 ta umumiy kanalga joylaydi.
 
-- **Ishga tushirish:** [YORIQNOMA.md](YORIQNOMA.md)
-- **To'liq reja:** [REJA.md](REJA.md)
+## Ikki versiya
 
-Qisqa yo'l:
-1. Oracle Cloud'da server yaratayotganda `deploy/oracle-init.sh` ni Initialization script maydoniga qo'ying.
-   Unda faqat `BOT_TOKEN` va `ADMIN_ID` ni to'ldiring.
-2. Botga `/start` yozing → **🧭 Sozlash ro'yxati**.
+| | Cloudflare (asosiy) | Python (server) |
+|---|---|---|
+| Papka | [`cloudflare/`](cloudflare/) | `app/`, `deploy/` |
+| Server | kerak emas, bepul | Oracle yoki boshqa VPS |
+| Hamkor kanallar | faqat ochiq (t.me/s orqali) | ochiq va yopiq (userbot orqali) |
+| Yo'riqnoma | [cloudflare/YORIQNOMA.md](cloudflare/YORIQNOMA.md) | [YORIQNOMA.md](YORIQNOMA.md) |
 
-Maxfiy ma'lumotlar (token, kalitlar, sessiya) repozitoriyga tushmaydi. Ular faqat serverda saqlanadi (`.env`, `data/`).
+To'liq reja: [REJA.md](REJA.md).
+
+Maxfiy ma'lumotlar (token, kalitlar, sessiya) repozitoriyga tushmaydi. Ular faqat Cloudflare Secrets ichida yoki serverda saqlanadi.

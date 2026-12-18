@@ -1,0 +1,451 @@
+// Rejali ishlar: reklama, bayramlar, qidiruv posti, kunlik hisobot, navbatni tozalash, ko'rishlar, kurs.
+import * as F from "./filters.js";
+import { now } from "./db.js";
+import { esc } from "./formatter.js";
+import { REASONS } from "./processor.js";
+import { localDayStart, localNow } from "./publisher.js";
+import { rname } from "./regions.js";
+import { TgError, kb } from "./tg.js";
+import { fetchChannel } from "./tme.js";
+
+export const HOLIDAYS = {
+  ramazon_boshi: ["Ramazon oyining boshlanishi", 9, 1],
+  ramazon_hayiti: ["Ramazon hayiti", 10, 1],
+  qurbon_hayiti: ["Qurbon hayiti", 12, 10],
+};
+export const SALARY_TAGS = "#3mlngacha #3_5mln #5_10mln #10mlndan";
+
+const toMin = (hm) => { const [h, m] = String(hm).split(":").map(Number); return h * 60 + m; };
+const pastTime = (hm) => { const t = localNow(); return t.h * 60 + t.mi >= toMin(hm); };
+const fmtDate = (iso) => iso.split("-").reverse().join(".");
+
+const hijriFmt = new Intl.DateTimeFormat("en-u-ca-islamic-umalqura", { year: "numeric", month: "numeric", day: "numeric", timeZone: "UTC" });
+/** Grigoriy sana (YYYY-MM-DD) -> {y, m, d} hijriy (Umm al-Qura) */
+export function toHijri(iso) {
+  const parts = hijriFmt.formatToParts(new Date(iso + "T00:00:00Z"));
+  const g = (t) => Number(parts.find((p) => p.type === t)?.value);
+  return { y: g("year"), m: g("month"), d: g("day") };
+}
+export function addDays(iso, n) {
+  return new Date(Date.parse(iso + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+}
+
+export function holidayKb(key, year) {
+  return kb([[["✅ To'g'ri", `hok:${key}:${year}`], ["📅 Sanani o'zgartirish", `hed:${key}:${year}`]]]);
+}
+
+export class Jobs {
+  constructor(db, bot, notify, publisher, { fetchImpl = fetch, budget = 35, admins = () => [] } = {}) {
+    this.db = db;
+    this.admins = admins;
+    this.bot = bot;
+    this.notify = notify;
+    this.publisher = publisher;
+    this.fetch = fetchImpl;
+    this.budget = budget;   // bitta ishga tushishdagi tashqi so'rovlar chegarasi
+    this.used = 0;
+  }
+
+  spend(n = 1) { this.used += n; }
+  get left() { return this.budget - this.used - this.bot.calls; }
+
+  /** Har `every` soniyada bir marta bajariladigan ish uchun tekshiruv. */
+  async due(name, every) {
+    const times = this.db.get("job_times") || {};
+    if (now() - (times[name] || 0) < every) return false;
+    times[name] = now();
+    await this.db.set("job_times", times);
+    return true;
+  }
+
+  /** Kuniga bir marta, belgilangan vaqtdan keyin. */
+  async dueDaily(name, at) {
+    if (!pastTime(at)) return false;
+    const key = `job_${name}`;
+    const today = localNow().date;
+    if (this.db.get(key) === today) return false;
+    return true;
+  }
+  async doneDaily(name) { await this.db.set(`job_${name}`, localNow().date); }
+
+  async run() {
+    const steps = [
+      ["ads", 60, () => this.ads()],
+      ["expire", 300, () => this.expire()],
+      ["health", 300, () => this.health()],
+      ["holidays", 900, () => this.holidays()],
+      ["search", 600, () => this.searchPosts()],
+      ["report", 600, () => this.dailyReport()],
+      ["usd", 12 * 3600, () => this.usdRate()],
+      ["views", 6 * 3600, () => this.updateViews()],
+      ["purge", 12 * 3600, () => this.purge()],
+    ];
+    for (const [name, every, fn] of steps) {
+      if (this.left < 5) break;
+      if (!(await this.due(name, every))) continue;
+      try {
+        await fn();
+      } catch (e) {
+        console.error("ish bajarilmadi", name, e);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ reklama
+  async ads() {
+    const due = await this.db.all("SELECT * FROM ads WHERE status IN ('scheduled','posting') AND start_at<=? ORDER BY id", now());
+    for (const ad of due) {
+      if (ad.status === "scheduled") await this.db.run("UPDATE ads SET status='posting' WHERE id=?", ad.id);
+      const buttons = JSON.parse(ad.buttons_json || "[]");
+      const done = new Set((await this.db.all("SELECT channel_id FROM ad_publications WHERE ad_id=?", ad.id)).map((r) => r.channel_id));
+      const failed = new Set(this.db.get(`ad_failed_${ad.id}`) || []);
+      let pending = false;
+      for (const chId of JSON.parse(ad.channels_json)) {
+        if (done.has(chId) || failed.has(chId)) continue;
+        if (this.left < 3) { pending = true; break; }
+        try {
+          const res = await this.bot.call("copyMessage", {
+            chat_id: chId, from_chat_id: ad.from_chat_id, message_id: ad.from_message_id,
+            reply_markup: this.publisher.markup(null, buttons),
+          });
+          let pinned = 0;
+          if (ad.pin_hours) {
+            try {
+              await this.bot.call("pinChatMessage", { chat_id: chId, message_id: res.message_id, disable_notification: true });
+              pinned = 1;
+            } catch (e) {
+              await this.notify(`⚠️ Reklama #${ad.id} pin qilinmadi: ${e.message}`);
+            }
+          }
+          await this.db.run("INSERT OR REPLACE INTO ad_publications(ad_id, channel_id, message_id, published_at, pinned) VALUES(?,?,?,?,?)",
+            ad.id, chId, res.message_id, now(), pinned);
+        } catch (e) {
+          if (e instanceof TgError && e.retryAfter) { pending = true; break; }
+          failed.add(chId);
+          await this.db.set(`ad_failed_${ad.id}`, [...failed]);
+          await this.notify(`⚠️ Reklama #${ad.id} kanalga (${chId}) chiqmadi: ${e.message}`);
+        }
+      }
+      if (pending) return;
+      await this.db.run("UPDATE ads SET status='running' WHERE id=?", ad.id);
+      await this.notify(`📢 Reklama #${ad.id} «${ad.title}» joylandi.`);
+    }
+    // pinni olib tashlash va o'chirish
+    for (const ad of await this.db.all("SELECT * FROM ads WHERE status='running'")) {
+      const pubs = await this.db.all("SELECT a.*, c.username FROM ad_publications a LEFT JOIN channels c ON c.chat_id=a.channel_id WHERE a.ad_id=?", ad.id);
+      let finished = true;
+      for (const p of pubs) {
+        if (this.left < 3) return;
+        const age = now() - p.published_at;
+        if (p.pinned && !p.unpinned && age >= ad.pin_hours * 3600) {
+          try { await this.bot.call("unpinChatMessage", { chat_id: p.channel_id, message_id: p.message_id }); } catch { /* allaqachon olingan */ }
+          await this.db.run("UPDATE ad_publications SET unpinned=1 WHERE ad_id=? AND channel_id=?", ad.id, p.channel_id);
+        }
+        if (ad.delete_hours && !p.deleted) {
+          if (age >= ad.delete_hours * 3600) {
+            const views = await this.viewsOf(p.username, p.message_id);
+            try {
+              await this.bot.call("deleteMessage", { chat_id: p.channel_id, message_id: p.message_id });
+            } catch (e) {
+              await this.notify(`⚠️ Reklama #${ad.id} o'chirilmadi: ${e.message}`);
+            }
+            await this.db.run("UPDATE ad_publications SET deleted=1, views=? WHERE ad_id=? AND channel_id=?", views, ad.id, p.channel_id);
+          } else finished = false;
+        }
+        if (p.pinned && !p.unpinned && age < ad.pin_hours * 3600) finished = false;
+      }
+      if (!ad.delete_hours && now() - ad.start_at < 24 * 3600) finished = false;
+      if (finished) {
+        await this.db.run("UPDATE ads SET status='done' WHERE id=?", ad.id);
+        await this.notify(await this.adReport(ad.id));
+      }
+    }
+  }
+
+  /** Ochiq kanalimizdagi post ko'rishlar soni (t.me/s orqali). */
+  async viewsOf(username, messageId) {
+    if (!username || this.left < 2) return null;
+    try {
+      this.spend();
+      const { posts } = await fetchChannel(username, { before: messageId + 1, fetchImpl: this.fetch });
+      return posts.find((x) => x.id === messageId)?.views ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async adReport(adId) {
+    const ad = await this.db.one("SELECT * FROM ads WHERE id=?", adId);
+    const pubs = await this.db.all(
+      "SELECT a.*, c.title, c.username FROM ad_publications a LEFT JOIN channels c ON c.chat_id=a.channel_id WHERE a.ad_id=?", adId);
+    const lines = [`📊 <b>Reklama hisoboti #${adId}</b> — ${esc(ad.title || "")}`, ""];
+    let total = 0;
+    for (const p of pubs) {
+      let views = p.views;
+      if (views == null && !p.deleted) views = await this.viewsOf(p.username, p.message_id);
+      total += views || 0;
+      const t = localNow(p.published_at);
+      lines.push(`• ${p.title || p.channel_id}: ${String(t.d).padStart(2, "0")}.${String(t.mo).padStart(2, "0")} ${t.hm}, 👁 ${views ?? "—"}`);
+    }
+    lines.push("", `Jami ko'rishlar: <b>${total}</b>`);
+    if (pubs.some((p) => !p.username)) lines.push("<i>Yopiq kanallarda ko'rishlar soni olinmaydi.</i>");
+    return lines.join("\n");
+  }
+
+  // ------------------------------------------------------------------ bayramlar
+  async holidays() {
+    if (!this.db.get("holidays_enabled")) return;
+    const today = localNow().date;
+    if (this.db.get("hol_scan") !== today) {
+      // 60 kun oldinga hijriy sanalarni tekshiramiz
+      const stmts = [];
+      for (let i = -2; i <= 60; i++) {
+        const iso = addDays(today, i);
+        const h = toHijri(iso);
+        for (const [key, [, m, d]] of Object.entries(HOLIDAYS)) {
+          if (h.m === m && h.d === d) stmts.push(["INSERT OR IGNORE INTO holidays(key, year, date) VALUES(?,?,?)", key, h.y, iso]);
+        }
+      }
+      await this.db.batch(stmts);
+      await this.db.set("hol_scan", today);
+    }
+    for (const h of await this.db.all("SELECT * FROM holidays WHERE posted=0")) {
+      const name = HOLIDAYS[h.key]?.[0] || h.key;
+      if (!h.reminded && !h.confirmed && today >= addDays(h.date, -7)) {
+        await this.db.run("UPDATE holidays SET reminded=1 WHERE key=? AND year=?", h.key, h.year);
+        await this.remindHoliday(h, name);
+      }
+      if (h.date === today && pastTime(this.db.get("holiday_post_time"))) {
+        if (await this.postHoliday(h)) {
+          await this.db.run("UPDATE holidays SET posted=1 WHERE key=? AND year=?", h.key, h.year);
+        }
+      } else if (h.date < today) {
+        await this.db.run("UPDATE holidays SET posted=1 WHERE key=? AND year=?", h.key, h.year);
+      }
+    }
+  }
+
+  async remindHoliday(h, name) {
+    for (const id of this.admins()) {
+      try {
+        await this.bot.send(id,
+          `🌙 <b>${name}</b> hisob bo'yicha <b>${fmtDate(h.date)}</b> kuni.\n`
+          + "O'zbekiston musulmonlari idorasi boshqa sana e'lon qilsa, tuzating. Javob bermasangiz, tabrik shu sanada chiqadi.",
+          { reply_markup: holidayKb(h.key, h.year) });
+      } catch (e) { console.warn(e.message); }
+    }
+  }
+
+  /** Tabrikni barcha kanallarga joylaydi. Hammasi tugasa true. */
+  async postHoliday(h) {
+    const text = (this.db.get("holiday_texts") || {})[h.key];
+    if (!text) return true;
+    const progKey = `hol_done_${h.key}_${h.year}`;
+    const done = new Set(this.db.get(progKey) || []);
+    const image = this.db.get("holiday_image_file_id");
+    const channels = await this.db.all("SELECT * FROM channels WHERE active=1 AND bot_ok=1");
+    for (const ch of channels) {
+      if (done.has(ch.chat_id)) continue;
+      if (this.left < 3) { await this.db.set(progKey, [...done]); return false; }
+      const sig = ch.signature || this.db.get("signature") || "";
+      const body = text + (sig ? `\n\n${sig}` : "");
+      const img = image || ch.image_file_id || this.db.get("image_file_id");
+      try {
+        if (img) await this.bot.call("sendPhoto", { chat_id: ch.chat_id, photo: img, caption: body.slice(0, 1024), parse_mode: "HTML" });
+        else await this.bot.send(ch.chat_id, body);
+      } catch (e) {
+        if (e instanceof TgError && e.retryAfter) { await this.db.set(progKey, [...done]); return false; }
+        console.warn("tabrik joylanmadi", e.message);
+      }
+      done.add(ch.chat_id);
+    }
+    await this.db.set(progKey, [...done]);
+    await this.notify(`🌙 Bayram tabrigi ${done.size} ta kanalga joylandi.`);
+    return true;
+  }
+
+  // ------------------------------------------------------------------ haftalik qidiruv posti
+  async searchPosts() {
+    if (localNow().wd !== Number(this.db.get("search_post_weekday"))) return;
+    if (this.publisher.pauseReason()) return;
+    if (!(await this.dueDaily("search", this.db.get("search_post_time")))) return;
+    const since = now() - 30 * 86400;
+    const general = this.db.get("general_channel_id");
+    const today = localNow().date;
+    const doneKey = "search_done";
+    const prog = this.db.get(doneKey) || {};
+    const done = new Set(prog.date === today ? prog.ids : []);
+    const channels = await this.db.all("SELECT * FROM channels WHERE active=1 AND bot_ok=1");
+    for (const ch of channels) {
+      if (done.has(ch.chat_id)) continue;
+      if (this.left < 3) { await this.db.set(doneKey, { date: today, ids: [...done] }); return; }
+      done.add(ch.chat_id);
+      const rows = ch.chat_id === general
+        ? await this.db.all("SELECT profession, COUNT(*) AS c FROM publications WHERE published_at>=? AND profession<>'' GROUP BY profession ORDER BY c DESC LIMIT 20", since)
+        : await this.db.all("SELECT profession, COUNT(*) AS c FROM publications WHERE published_at>=? AND profession<>'' AND channel_id=? GROUP BY profession ORDER BY c DESC LIMIT 20", since, ch.chat_id);
+      const tags = rows.map((r) => F.hashtag(r.profession)).filter(Boolean);
+      if (!tags.length) continue;
+      let text = "🔍 <b>Kasbingiz bo'yicha qidiring</b>\n\n" + tags.join(" ")
+        + `\n\n💰 <b>Maosh bo'yicha:</b>\n${SALARY_TAGS}\n\nHeshtegni bosing — shu turdagi barcha vakansiyalar chiqadi.`;
+      const sig = ch.signature || this.db.get("signature") || "";
+      if (sig) text += "\n\n" + sig;
+      const old = await this.db.one("SELECT * FROM search_posts WHERE channel_id=?", ch.chat_id);
+      try {
+        if (old) {
+          try {
+            await this.bot.call("editMessageText", { chat_id: ch.chat_id, message_id: old.message_id, text, parse_mode: "HTML" });
+            continue;
+          } catch (e) {
+            if (e instanceof TgError && e.notModified) continue;
+          }
+        }
+        const msg = await this.bot.send(ch.chat_id, text, { disable_notification: true });
+        try { await this.bot.call("pinChatMessage", { chat_id: ch.chat_id, message_id: msg.message_id, disable_notification: true }); } catch { /* pin huquqi yo'q */ }
+        await this.db.run("INSERT OR REPLACE INTO search_posts(channel_id, message_id, posted_at) VALUES(?,?,?)", ch.chat_id, msg.message_id, now());
+      } catch (e) {
+        console.warn("qidiruv posti joylanmadi", e.message);
+      }
+    }
+    await this.db.set(doneKey, { date: today, ids: [...done] });
+    await this.doneDaily("search");
+  }
+
+  // ------------------------------------------------------------------ hisobot
+  async statsText(since, title) {
+    const e = {};
+    for (const r of await this.db.all("SELECT kind, COUNT(*) AS c FROM events WHERE ts>=? GROUP BY kind", since)) e[r.kind] = r.c;
+    const reasons = await this.db.all("SELECT reason, COUNT(*) AS c FROM events WHERE ts>=? AND kind='rejected' GROUP BY reason ORDER BY c DESC", since);
+    const byRegion = await this.db.all("SELECT region, COUNT(*) AS c FROM events WHERE ts>=? AND kind='published' GROUP BY region ORDER BY c DESC", since);
+    const queue = await this.db.one("SELECT COUNT(*) AS c FROM queue");
+    const unrouted = await this.db.one("SELECT COUNT(*) AS c FROM posts WHERE status='unrouted'");
+    const lines = [
+      `📊 <b>${title}</b>`, "",
+      `📥 Kelgan postlar: <b>${e.received || 0}</b>`,
+      `✅ Joylashlar (kanallar bo'yicha): <b>${e.published || 0}</b>`,
+      `🚫 Rad etilgan: <b>${e.rejected || 0}</b>`,
+      `♻️ Takror: <b>${e.duplicate || 0}</b>`,
+      `❌ Yopilgan vakansiyalar: <b>${e.closed || 0}</b>`,
+      `⌛ Eskirib o'chirilgan: <b>${e.expired || 0}</b>`,
+      `📋 Navbatda: <b>${queue.c}</b>`,
+    ];
+    if (unrouted.c) lines.push(`⚠️ Kanalga ulanmagan viloyatlarda kutayotgan: <b>${unrouted.c}</b>`);
+    if (reasons.length) {
+      lines.push("", "<b>Rad etish sabablari:</b>");
+      for (const r of reasons) lines.push(`• ${REASONS[r.reason] || r.reason}: ${r.c}`);
+    }
+    if (byRegion.length) {
+      lines.push("", "<b>Viloyatlar bo'yicha joylashlar:</b>");
+      for (const r of byRegion) lines.push(`• ${rname(r.region)}: ${r.c}`);
+    }
+    return lines.join("\n");
+  }
+
+  async dailyReport() {
+    if (!(await this.dueDaily("report", this.db.get("report_time")))) return;
+    await this.doneDaily("report");
+    const t = localNow();
+    let text = await this.statsText(localDayStart(), `Kunlik hisobot — ${fmtDate(t.date)}`);
+    const days = Number(this.db.get("silent_source_days"));
+    const silent = await this.db.all(
+      "SELECT title, username, region FROM sources WHERE active=1 AND COALESCE(last_post_at, added_at) < ?", now() - days * 86400);
+    if (silent.length) {
+      text += `\n\n🔕 <b>${days} kundan beri post chiqarmagan manbalar:</b>\n`
+        + silent.slice(0, 30).map((s) => `• ${s.title || "@" + s.username} (${rname(s.region)})`).join("\n");
+    }
+    const broken = await this.db.all("SELECT username, error FROM sources WHERE active=1 AND error IS NOT NULL LIMIT 20");
+    if (broken.length) {
+      text += "\n\n⚠️ <b>O'qilmayotgan manbalar:</b>\n" + broken.map((s) => `• @${s.username}: ${s.error}`).join("\n");
+    }
+    const ai = await this.db.one("SELECT COUNT(*) AS c FROM ai_providers WHERE active=1");
+    if (!ai.c) text += "\n\n🤖 Faol AI xizmati yo'q — postlar oddiy shablon bilan chiqmoqda.";
+    await this.notify(text);
+    // haftalik obunachilar soni (o'sishni ko'rsatish uchun)
+    const hist = this.db.get("subs_history") || {};
+    if (t.wd === 0 || !hist.week_ago) {
+      const counts = {};
+      for (const ch of await this.db.all("SELECT chat_id FROM channels WHERE active=1")) {
+        if (this.left < 2) break;
+        try { counts[ch.chat_id] = await this.bot.call("getChatMemberCount", { chat_id: ch.chat_id }); } catch { /* o'tkazib yuboramiz */ }
+      }
+      await this.db.set("subs_history", { week_ago: counts, at: now() });
+    }
+  }
+
+  // ------------------------------------------------------------------ navbatni tozalash
+  async expire() {
+    const ttl = now() - Number(this.db.get("queue_ttl_hours")) * 3600;
+    const rows = await this.db.all(
+      "SELECT DISTINCT p.id, p.region, p.source_id FROM queue q JOIN posts p ON p.id=q.post_id WHERE p.created_at<? LIMIT 200", ttl);
+    const stmts = [];
+    for (const r of rows) {
+      stmts.push(["DELETE FROM queue WHERE post_id=?", r.id]);
+      stmts.push(["UPDATE posts SET status=CASE WHEN EXISTS (SELECT 1 FROM publications WHERE post_id=?) THEN 'published' ELSE 'expired' END WHERE id=?", r.id, r.id]);
+      stmts.push(["INSERT INTO events(ts, kind, region, source_id) VALUES(?,?,?,?)", now(), "expired", r.region, r.source_id]);
+    }
+    stmts.push(["UPDATE posts SET status='expired' WHERE status IN ('unrouted','new') AND created_at<?", ttl]);
+    await this.db.batch(stmts);
+    for (const r of await this.db.all("SELECT region, COUNT(*) AS c FROM posts WHERE status='unrouted' GROUP BY region")) {
+      await this.notify(`⚠️ <b>${rname(r.region)}</b> kanalga ulanmagan, ${r.c} ta post kutib turibdi.\n🔀 Yo'naltirish bo'limida ulang.`,
+        `unrouted:${r.region}`);
+    }
+  }
+
+  async purge() {
+    const ttl = now() - Number(this.db.get("rejected_ttl_days")) * 86400;
+    await this.db.batch([
+      ["DELETE FROM posts WHERE status IN ('rejected','duplicate') AND created_at<?", ttl],
+      ["UPDATE posts SET raw_text=NULL WHERE status IN ('expired','closed') AND created_at<?", ttl],
+      ["DELETE FROM events WHERE ts<?", now() - 365 * 86400],
+      ["DELETE FROM notify_log WHERE ts<?", now() - 7 * 86400],
+      ["DELETE FROM fsm WHERE updated_at<?", now() - 86400],
+    ]);
+  }
+
+  // ------------------------------------------------------------------ ko'rishlar soni (ochiq kanallarimiz)
+  async updateViews() {
+    const since = now() - 7 * 86400;
+    const chans = await this.db.all(
+      "SELECT DISTINCT p.channel_id, c.username FROM publications p JOIN channels c ON c.chat_id=p.channel_id WHERE p.published_at>=? AND c.username IS NOT NULL", since);
+    for (const ch of chans) {
+      if (this.left < 3) break;
+      let posts;
+      try {
+        this.spend();
+        ({ posts } = await fetchChannel(ch.username, { fetchImpl: this.fetch }));
+      } catch { continue; }
+      const stmts = posts.filter((p) => p.views != null)
+        .map((p) => ["UPDATE publications SET views=? WHERE channel_id=? AND message_id=?", p.views, ch.channel_id, p.id]);
+      await this.db.batch(stmts);
+    }
+  }
+
+  // ------------------------------------------------------------------ holat nazorati
+  async health() {
+    const req = this.db.get("emergency_requested_at");
+    if (req && !this.db.get("emergency_active") && now() - req >= 48 * 3600) {
+      await this.db.set("emergency_active", true);
+      await this.notify("🔐 Favqulodda rejim yoqildi: zaxira admin endi admin panelni boshqara oladi.");
+    }
+    const s = await this.db.one("SELECT COUNT(*) AS total, SUM(error IS NOT NULL) AS bad FROM sources WHERE active=1");
+    if (s.total >= 3 && s.bad === s.total) {
+      await this.notify("🚨 Birorta manba o'qilmayapti! t.me bilan muammo bo'lishi mumkin.", "tme_all", 6 * 3600);
+    }
+    const stuck = await this.db.one("SELECT COUNT(*) AS c FROM posts WHERE status='new' AND created_at<?", now() - 3600);
+    if (stuck.c > 50) {
+      await this.notify(`⏳ ${stuck.c} ta post bir soatdan beri qayta ishlanmay turibdi. AI cheklovi tugagan bo'lishi mumkin — 🤖 AI bo'limiga qarang.`,
+        "stuck", 6 * 3600);
+    }
+  }
+
+  async usdRate() {
+    try {
+      this.spend();
+      const r = await this.fetch("https://cbu.uz/uz/arkhiv-kursov-valyut/json/USD/");
+      const data = await r.json();
+      const rate = parseFloat(data[0].Rate);
+      if (rate > 1000 && rate < 100000) await this.db.set("usd_rate", rate);
+    } catch (e) {
+      console.log("dollar kursi olinmadi", e.message);
+    }
+  }
+}

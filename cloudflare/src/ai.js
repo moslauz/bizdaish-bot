@@ -1,0 +1,365 @@
+// AI yo'naltirgich: bir nechta xizmat tartib bilan sinanadi (biri ishlamasa — keyingisi).
+// Turlari: workers_ai (Cloudflare'ning o'z AI'si, kalitsiz), claude (Anthropic SDK), gemini va openai (OpenAI-mos API).
+import Anthropic from "@anthropic-ai/sdk";
+import { now } from "./db.js";
+import { AD_SCHEMA, POST_SCHEMA, SYSTEM_PROMPT } from "./prompt.js";
+
+export const KINDS = {
+  workers_ai: { title: "Cloudflare Workers AI (bepul)", model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", vision: false },
+  claude: { title: "Claude (Anthropic)", model: "claude-opus-5-5", vision: true },
+  gemini: { title: "Google Gemini", model: "gemini-2.5-flash", vision: true, base: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  openai: { title: "OpenAI-mos API", model: "", vision: false },
+};
+const FALLBACK_BETA = "server-side-fallback-2026-07-01";
+const CLAUDE_FALLBACK_MODELS = new Set(["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"]);
+export const SAMPLE_VACANCY = "Namangan shahridagi \"Baraka\" non sexiga novvoy kerak. Ish vaqti 07:00-17:00. Oylik 4-5 mln so'm. Tel: +998 90 123 45 67";
+
+export class AIError extends Error {}
+export class ProviderError extends Error {
+  constructor(msg, cooldown = 0, alert = false) {
+    super(msg);
+    this.cooldown = cooldown; // necha soniya chetlab o'tilsin
+    this.alert = alert;       // adminni ogohlantirish (kalit/model noto'g'ri)
+  }
+}
+
+export const maskKey = (k) => (k && k.length > 8 ? "…" + k.slice(-4) : "****");
+
+// ======================================================================= javobni moslash
+export function extractJson(text) {
+  let t = (text || "").trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
+  let v;
+  try { v = JSON.parse(t); } catch {
+    const a = t.indexOf("{"), b = t.lastIndexOf("}");
+    if (a < 0 || b <= a) throw new Error("javobda JSON yo'q");
+    v = JSON.parse(t.slice(a, b + 1));
+  }
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("JSON obyekt emas");
+  return v;
+}
+
+function propType(p) {
+  if (p.type) return p.type;
+  const t = (p.anyOf || []).map((x) => x.type).find((x) => x && x !== "null");
+  return t || "string";
+}
+
+/** Javobni sxemaga moslaydi. Majburiy bool maydon yo'q bo'lsa — xato. */
+export function coerce(schema, data) {
+  const out = {};
+  for (const [name, p] of Object.entries(schema.properties)) {
+    const type = propType(p);
+    const nullable = !!p.anyOf;
+    let v = data[name];
+    if (type === "boolean") {
+      if (typeof v === "string") v = ["true", "yes", "1", "ha"].includes(v.trim().toLowerCase());
+      if (typeof v !== "boolean") throw new Error(`'${name}' maydoni yo'q`);
+    } else if (type === "array") {
+      if (v == null) v = [];
+      else if (typeof v === "string") v = v.trim() ? [v] : [];
+      else if (Array.isArray(v)) v = v.filter((x) => x != null && x !== "").map(String);
+      else v = [];
+    } else if (type === "number") {
+      if (typeof v === "string") v = /^\s*-?[\d.]+\s*$/.test(v) ? parseFloat(v) : null;
+      if (typeof v !== "number" || !isFinite(v)) v = null;
+    } else {
+      v = v == null ? (nullable ? null : "") : String(v);
+    }
+    const en = p.enum || (p.anyOf || []).find((x) => x.enum)?.enum;
+    if (en && v != null && !en.includes(v)) v = nullable ? null : en[0];
+    out[name] = v;
+  }
+  if (schema === POST_SCHEMA) {
+    const lang = String(data.language || "").toLowerCase();
+    out.language = lang.startsWith("ru") ? "ru" : "uz";
+    let cur = String(data.salary_currency || "").toUpperCase();
+    cur = { SUM: "UZS", SOM: "UZS", "SO'M": "UZS", "$": "USD" }[cur] || cur;
+    out.salary_currency = ["UZS", "USD", "EUR", "RUB"].includes(cur) ? cur : null;
+    if (!out.region_guess) out.region_guess = null;
+  }
+  return out;
+}
+
+const jsonInstruction = (schema) =>
+  "\n\nOutput format: reply with ONLY one JSON object, no markdown and no extra text, matching this JSON schema:\n" + JSON.stringify(schema);
+
+const untilUtcMidnight = () => {
+  const d = new Date();
+  return Math.ceil((Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1) - d.getTime()) / 1000) + 60;
+};
+
+// ======================================================================= yo'naltirgich
+export class AI {
+  constructor(db, env, notify = null, fetchImpl = fetch) {
+    this.db = db;
+    this.env = env;
+    this.notify = notify;
+    this.fetch = fetchImpl;
+    this.providers = null;
+  }
+
+  async load() {
+    if (this.providers) return this.providers;
+    let rows = await this.db.all("SELECT * FROM ai_providers ORDER BY priority, id");
+    if (!rows.length && !(await this.db.get("ai_seeded")) && this.env?.AI) {
+      // Birinchi ishga tushishda bepul Cloudflare AI avtomatik qo'shiladi
+      await this.add("workers_ai", "Cloudflare AI", "", KINDS.workers_ai.model);
+      await this.db.set("ai_seeded", true);
+      rows = await this.db.all("SELECT * FROM ai_providers ORDER BY priority, id");
+    }
+    this.providers = rows;
+    return rows;
+  }
+
+  async reload() {
+    this.providers = null;
+    return this.load();
+  }
+
+  async add(kind, name, apiKey, model, baseUrl = "") {
+    const m = await this.db.one("SELECT COALESCE(MAX(priority), 0) AS m FROM ai_providers");
+    const r = await this.db.run(
+      "INSERT INTO ai_providers(kind, name, api_key, model, base_url, priority, added_at) VALUES(?,?,?,?,?,?,?)",
+      kind, name, apiKey || "", model, baseUrl || null, m.m + 10, now());
+    this.providers = null;
+    return r.lastId;
+  }
+
+  get(id) {
+    return (this.providers || []).find((p) => p.id === id) || null;
+  }
+
+  get active() {
+    return (this.providers || []).filter((p) => p.active);
+  }
+
+  get available() {
+    return this.active.length > 0;
+  }
+
+  get label() {
+    const a = this.active;
+    if (!a.length) return "AI qo'shilmagan";
+    return `${a[0].name}: ${a[0].model}` + (a.length > 1 ? ` (+${a.length - 1} zaxira)` : "");
+  }
+
+  // ----------------------------------------------------------------- umumiy tsikl
+  async run(callOne, needsVision = false) {
+    await this.load();
+    const errors = [];
+    for (const p of this.active) {
+      if (needsVision && !(KINDS[p.kind] || KINDS.openai).vision) continue;
+      if (p.skip_until > now()) continue;
+      try {
+        const res = await callOne(p);
+        await this.markOk(p);
+        await this.db.set("ai_fail_streak", 0);
+        return res;
+      } catch (e) {
+        const pe = e instanceof ProviderError ? e : new ProviderError(String(e.message || e));
+        await this.markFail(p, pe);
+        errors.push(`${p.name}: ${pe.message}`);
+      }
+    }
+    await this.db.set("ai_fail_streak", (this.db.get("ai_fail_streak") || 0) + 1);
+    if (!errors.length) throw new AIError("ishlaydigan AI xizmati yo'q (hammasi vaqtincha to'xtatilgan yoki qo'shilmagan)");
+    throw new AIError(errors.join("; "));
+  }
+
+  async markOk(p) {
+    p.skip_until = 0;
+    await this.db.run("UPDATE ai_providers SET ok_count=ok_count+1, last_ok_at=?, skip_until=0 WHERE id=?", now(), p.id);
+  }
+
+  async markFail(p, e) {
+    const until = e.cooldown ? now() + e.cooldown : 0;
+    p.skip_until = until;
+    await this.db.run(
+      "UPDATE ai_providers SET fail_count=fail_count+1, last_error=?, last_error_at=?, skip_until=? WHERE id=?",
+      e.message.slice(0, 300), now(), until, p.id);
+    if (e.alert && this.notify) {
+      await this.notify(`🤖 AI xizmati ishlamayapti: <b>${p.name}</b>\n${e.message.slice(0, 300)}\n\nAdmin panel → 🤖 AI xizmatlari bo'limida tekshiring.`, `ai_alert_${p.id}`);
+    }
+  }
+
+  // ----------------------------------------------------------------- xizmatlar
+  async callWorkers(p, text, image, schema, maxTokens) {
+    if (!this.env?.AI) throw new ProviderError("Workers AI ulanmagan", 3600, true);
+    let res;
+    try {
+      res = await this.env.AI.run(p.model, {
+        messages: [{ role: "system", content: SYSTEM_PROMPT + jsonInstruction(schema) }, { role: "user", content: text }],
+        response_format: { type: "json_object" },
+        max_tokens: maxTokens,
+        temperature: 0,
+      });
+    } catch (e) {
+      const msg = String(e.message || e);
+      if (/daily free allocation|neurons|4006/i.test(msg)) throw new ProviderError("bugungi bepul limit tugadi", untilUtcMidnight());
+      if (/model|not found|5007/i.test(msg)) throw new ProviderError(`Model topilmadi: ${p.model}`, 3600, true);
+      throw new ProviderError(`Workers AI xatosi: ${msg.slice(0, 200)}`, 60);
+    }
+    let content = res?.choices?.[0]?.message?.content ?? res?.response;
+    if (res?.choices?.[0]?.finish_reason === "content_filter") return null;
+    if (content && typeof content === "object") return coerce(schema, content);
+    try { return coerce(schema, extractJson(content || "")); } catch (e) {
+      throw new ProviderError(`javobni o'qib bo'lmadi: ${String(e.message).slice(0, 150)}`);
+    }
+  }
+
+  async callClaude(p, text, image, schema, maxTokens) {
+    const client = new Anthropic({ apiKey: p.api_key, baseURL: p.base_url || undefined, maxRetries: 2, timeout: 120000, fetch: this.fetch });
+    const content = image
+      ? [{ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.base64 } }, { type: "text", text }]
+      : text;
+    const params = {
+      model: p.model,
+      max_tokens: maxTokens,
+      system: SYSTEM_PROMPT,
+      cache_control: { type: "ephemeral" },
+      messages: [{ role: "user", content }],
+      output_config: { format: { type: "json_schema", schema } },
+    };
+    if (!/claude-(3|haiku-4|sonnet-4-5|opus-4-1|opus-4-0|sonnet-4-0)/.test(p.model)) params.output_config.effort = "low";
+    if (CLAUDE_FALLBACK_MODELS.has(p.model)) {
+      params.betas = [FALLBACK_BETA];
+      params.fallbacks = "default";
+    }
+    let resp;
+    try {
+      resp = await client.beta.messages.create(params);
+    } catch (e) {
+      const st = e.status || 0;
+      if (st === 401 || st === 403) throw new ProviderError(`API kaliti noto'g'ri yoki ruxsat yo'q (${st})`, 3600, true);
+      if (st === 404) throw new ProviderError(`Model topilmadi: ${p.model}`, 3600, true);
+      if (st === 429) throw new ProviderError("limit tugadi (429)", 600);
+      if (st === 400 && /credit/i.test(String(e.message))) throw new ProviderError("hisobda mablag' tugagan", 3600, true);
+      if (st) throw new ProviderError(`API xatosi ${st}: ${String(e.message).slice(0, 200)}`, st >= 500 ? 60 : 600);
+      throw new ProviderError(`aloqa yo'q: ${String(e.message || e).slice(0, 100)}`, 60);
+    }
+    if (resp.stop_reason === "refusal") return null;
+    if (resp.stop_reason === "max_tokens") throw new ProviderError("javob to'liq emas (max_tokens)");
+    const out = (resp.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
+    try { return coerce(schema, extractJson(out)); } catch (e) {
+      throw new ProviderError(`javobni o'qib bo'lmadi: ${String(e.message).slice(0, 150)}`);
+    }
+  }
+
+  endpoint(p) {
+    return (p.base_url || KINDS[p.kind]?.base || "").replace(/\/+$/, "");
+  }
+
+  async postOpenai(p, body) {
+    try {
+      const r = await this.fetch(this.endpoint(p) + "/chat/completions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${p.api_key}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return [r.status, await r.text()];
+    } catch (e) {
+      throw new ProviderError(`aloqa yo'q (${String(e.message || e).slice(0, 80)})`, 60);
+    }
+  }
+
+  async callOpenai(p, text, image, schema, maxTokens) {
+    if (!/^https?:\/\//.test(this.endpoint(p))) throw new ProviderError("manzil (base URL) ko'rsatilmagan", 3600, true);
+    const user = image
+      ? [{ type: "text", text }, { type: "image_url", image_url: { url: `data:${image.mediaType};base64,${image.base64}` } }]
+      : text;
+    const body = {
+      model: p.model,
+      messages: [{ role: "system", content: SYSTEM_PROMPT + jsonInstruction(schema) }, { role: "user", content: user }],
+      temperature: 0,
+      max_tokens: maxTokens,
+    };
+    if (!p.no_json_mode) body.response_format = { type: "json_object" };
+    let [status, raw] = await this.postOpenai(p, body);
+    if (status === 400 && body.response_format && /response_format|json/i.test(raw)) {
+      delete body.response_format;
+      p.no_json_mode = 1;
+      await this.db.run("UPDATE ai_providers SET no_json_mode=1 WHERE id=?", p.id);
+      [status, raw] = await this.postOpenai(p, body);
+    }
+    if (status === 401 || status === 403) throw new ProviderError(`API kaliti noto'g'ri yoki ruxsat yo'q (${status})`, 3600, true);
+    if (status === 404) throw new ProviderError(`Model yoki manzil topilmadi (404): ${raw.slice(0, 150)}`, 3600, true);
+    if (status === 429) throw new ProviderError("limit tugadi (429)", 600);
+    if (status === 402) throw new ProviderError("hisobda mablag' tugagan (402)", 3600, true);
+    if (status >= 400) throw new ProviderError(`API xatosi ${status}: ${raw.slice(0, 200)}`, status >= 500 ? 60 : 600);
+    let choice;
+    try { choice = JSON.parse(raw).choices[0]; } catch { throw new ProviderError(`kutilmagan javob: ${raw.slice(0, 150)}`); }
+    if (choice.finish_reason === "content_filter") return null;
+    let content = choice.message?.content;
+    if (Array.isArray(content)) content = content.map((x) => x?.text || "").join("");
+    try { return coerce(schema, extractJson(content || "")); } catch (e) {
+      throw new ProviderError(`javobni o'qib bo'lmadi: ${String(e.message).slice(0, 150)}`);
+    }
+  }
+
+  callProvider(p, text, image, schema, maxTokens) {
+    if (p.kind === "workers_ai") return this.callWorkers(p, text, image, schema, maxTokens);
+    if (p.kind === "claude") return this.callClaude(p, text, image, schema, maxTokens);
+    return this.callOpenai(p, text, image, schema, maxTokens);
+  }
+
+  // ----------------------------------------------------------------- tashqi funksiyalar
+  /** null — AI tekshirishni rad etdi (shubhali). AIError — hech bir xizmat ishlamadi. */
+  analyze(text, regionName) {
+    const content = `Source channel region: ${regionName}\n\n<post>\n${text}\n</post>`;
+    return this.run((p) => this.callProvider(p, content, null, POST_SCHEMA, 2000));
+  }
+
+  /** image: {base64, mediaType} yoki null */
+  checkAd(text, image) {
+    const content = "This is an advertisement (not a vacancy) to be published in the channels. "
+      + "Check it only against the halal rules above (and the image, if any). "
+      + "Return halal_ok and a short reason in Uzbek (Latin).\n\n<ad>\n" + (text || "(matn yo'q)") + "\n</ad>";
+    return this.run((p) => this.callProvider(p, content, image, AD_SCHEMA, 1000), !!image);
+  }
+
+  async test(id) {
+    await this.load();
+    const p = this.get(id);
+    if (!p) throw new AIError("xizmat topilmadi");
+    const t0 = Date.now();
+    let res;
+    try {
+      res = await this.callProvider(p, `Source channel region: Namangan\n\n<post>\n${SAMPLE_VACANCY}\n</post>`, null, POST_SCHEMA, 2000);
+    } catch (e) {
+      await this.markFail(p, new ProviderError(String(e.message || e), 0));
+      throw new AIError(String(e.message || e));
+    }
+    await this.markOk(p);
+    const dt = ((Date.now() - t0) / 1000).toFixed(1);
+    if (res == null) return `⚠️ Javob keldi (${dt} s), lekin AI namunani tekshirishni rad etdi.`;
+    const ok = res.is_vacancy && res.halal_ok && !res.scam_suspected;
+    return `${ok ? "✅" : "⚠️"} Ishlayapti (${dt} s)\nLavozim: ${res.title || "—"} · Oylik: ${res.salary_text || "—"} · `
+      + `Tel: ${(res.phones || []).join(", ") || "—"}\nVakansiya: ${res.is_vacancy ? "ha" : "yo'q"} · Halol: ${res.halal_ok ? "ha" : "yo'q"}`;
+  }
+
+  async listModels(id) {
+    await this.load();
+    const p = this.get(id);
+    if (!p) throw new AIError("xizmat topilmadi");
+    try {
+      if (p.kind === "workers_ai") {
+        return ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-3.1-8b-instruct-fast",
+          "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/qwen/qwen2.5-coder-32b-instruct", "@cf/openai/gpt-oss-20b"];
+      }
+      if (p.kind === "claude") {
+        const client = new Anthropic({ apiKey: p.api_key, baseURL: p.base_url || undefined, fetch: this.fetch });
+        const page = await client.models.list({ limit: 50 });
+        return page.data.map((m) => m.id);
+      }
+      const r = await this.fetch(this.endpoint(p) + "/models", { headers: { Authorization: `Bearer ${p.api_key}` } });
+      const raw = await r.text();
+      if (r.status >= 400) throw new AIError(`${r.status}: ${raw.slice(0, 150)}`);
+      const d = JSON.parse(raw);
+      const items = d.data || d.models || [];
+      return items.map((m) => String(m.id || m.name)).sort();
+    } catch (e) {
+      if (e instanceof AIError) throw e;
+      throw new AIError(`ro'yxatni olib bo'lmadi: ${e.message || e}`);
+    }
+  }
+}

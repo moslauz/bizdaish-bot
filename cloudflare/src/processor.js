@@ -1,0 +1,257 @@
+// Kelgan postni qayta ishlash: filtrlar → takrorlanish → AI → navbatga qo'yish.
+import * as F from "./filters.js";
+import { AIError } from "./ai.js";
+import { now } from "./db.js";
+import { stripSourceMentions } from "./formatter.js";
+import { REGIONS, REGION_BY_SLUG, detectRegions } from "./regions.js";
+
+export const REASONS = {
+  short: "Matn juda qisqa",
+  stop: "Stop-so'z",
+  blacklist: "Qora ro'yxat",
+  scam: "Firibgarlik belgisi",
+  halal: "Halollik",
+  no_contact: "Aloqa ma'lumoti yo'q",
+  not_vacancy: "Vakansiya emas",
+  ai_refusal: "AI tekshira olmadi (shubhali)",
+  duplicate: "Takror",
+  error: "Texnik xato",
+  manual: "Admin navbatdan olib tashlagan",
+};
+
+/** AI vaqtincha ishlamayapti — post keyinroq qayta ishlanadi (AIsiz joylanmaydi). */
+export class Defer extends Error {}
+
+export class Processor {
+  constructor(db, ai, notify) {
+    this.db = db;
+    this.ai = ai;
+    this.notify = notify;
+  }
+
+  /** Yangi postlarni bazaga yozadi (qayta ishlash keyinroq, navbat bilan). */
+  async ingest(source, posts) {
+    const stmts = [];
+    let n = 0;
+    for (const p of posts) {
+      if (!p.text || !p.text.trim()) continue;
+      stmts.push(["INSERT OR IGNORE INTO posts(source_id, source_msg_id, region, status, raw_text, src_hash, created_at) VALUES(?,?,?,?,?,?,?)",
+        source.id, p.id, source.region, "new", p.text, F.textHash(p.text), now()]);
+      stmts.push(["INSERT INTO events(ts, kind, region, source_id) VALUES(?,?,?,?)", now(), "received", source.region, source.id]);
+      n++;
+    }
+    if (n) {
+      stmts.push(["UPDATE sources SET last_post_at=? WHERE id=?", now(), source.id]);
+      await this.db.batch(stmts);
+    }
+    return n;
+  }
+
+  /** Navbatdagi "new" postlarni qayta ishlaydi. */
+  async processPending(limit) {
+    if (now() < (this.db.get("ai_defer_until") || 0)) return 0;
+    // Uzilib qolganlarni qaytarish
+    await this.db.run("UPDATE posts SET status='new', attempts=attempts+1 WHERE status='processing' AND created_at<? AND attempts<3", now() - 600);
+    await this.db.run("UPDATE posts SET status='rejected', reject_reason='error' WHERE status='processing' AND created_at<? AND attempts>=3", now() - 600);
+    const rows = await this.db.all("SELECT * FROM posts WHERE status='new' ORDER BY id LIMIT ?", limit);
+    for (const post of rows) {
+      const claimed = await this.db.run("UPDATE posts SET status='processing' WHERE id=? AND status='new'", post.id);
+      if (!claimed.changes) continue;
+      try {
+        await this.process(post);
+      } catch (e) {
+        if (e instanceof Defer) {
+          await this.db.run("UPDATE posts SET status='new' WHERE id=?", post.id);
+          await this.db.set("ai_defer_until", now() + 300);
+          break;
+        }
+        console.error("post", post.id, e);
+        await this.reject(post, "error", String(e.message || e));
+      }
+    }
+    return rows.length;
+  }
+
+  async reject(post, code, detail = "") {
+    const status = code === "duplicate" ? "duplicate" : "rejected";
+    await this.db.run("UPDATE posts SET status=?, reject_reason=?, reject_detail=? WHERE id=?",
+      status, code, (detail || "").slice(0, 300), post.id);
+    await this.db.event(code === "duplicate" ? "duplicate" : "rejected", post.region, post.source_id, null, code);
+  }
+
+  async isDuplicate(postId, thash, pkey, tkey) {
+    const since = now() - Number(this.db.get("dup_days")) * 86400;
+    const row = await this.db.one(
+      "SELECT id FROM posts WHERE id<>? AND created_at>=? AND status IN ('processing','queued','published','closed','unrouted') "
+      + "AND (text_hash=? OR (?<>'' AND phones_key=? AND ?<>'' AND title_key=?)) LIMIT 1",
+      postId, since, thash, pkey, pkey, tkey, tkey);
+    return row != null;
+  }
+
+  /** Kalit so'z filtrlari. Rad etilsa [kod, tafsilot]. */
+  async checkText(text) {
+    if ((text || "").trim().length < Number(this.db.get("min_text_len"))) return ["short", ""];
+    let w = F.findWord(await this.db.words("stop"), text);
+    if (w) return ["stop", w];
+    const bl = await this.db.blacklist();
+    for (const p of F.extractPhones(text)) if (bl.has(p)) return ["blacklist", p];
+    for (const u of F.extractUsernames(text)) if (bl.has("@" + u)) return ["blacklist", "@" + u];
+    w = F.findWord(await this.db.words("scam"), text);
+    if (w) return ["scam", w];
+    w = F.findWord(await this.db.words("halal"), text);
+    if (w) return ["halal", w];
+    return null;
+  }
+
+  /** AI tahlili. [data, rad_sababi] */
+  async analyze(text, region, srcUsers) {
+    const regionName = REGION_BY_SLUG[region]?.name || region;
+    if (this.db.get("ai_enabled")) {
+      await this.ai.load();
+      if (this.ai.available) {
+        let res;
+        try {
+          res = await this.ai.analyze(text, regionName);
+        } catch (e) {
+          if (!(e instanceof AIError)) throw e;
+          console.warn("AI xatosi:", e.message);
+          await this.notify(
+            `⚠️ AI hozir ishlamayapti: ${e.message.slice(0, 300)}\n\n`
+            + "Postlar tekshiruvsiz joylanmaydi — AI qayta ishlaguncha kutib turadi (24 soatdan keyin eskiradi).\n"
+            + "Tezroq hal qilish: 🤖 AI xizmatlari → ➕ bepul Groq yoki Gemini kalitini qo'shing.", "ai_down", 6 * 3600);
+          throw new Defer(e.message);
+        }
+        if (res === null) return [null, ["ai_refusal", ""]];
+        if (!res.is_vacancy) return [null, ["not_vacancy", res.reject_reason]];
+        if (!res.halal_ok) return [null, ["halal", res.reject_reason]];
+        if (res.scam_suspected) return [null, ["scam", res.reject_reason]];
+        verifyContacts(res, text, srcUsers);
+        if (res.language !== "ru") F.latinizeData(res);
+        return [res, null];
+      }
+      await this.notify("⚠️ Faol AI xizmati yo'q — postlar kutib turibdi.\n🤖 AI xizmatlari bo'limida AI qo'shing yoki Sozlamalarda AIni o'chiring.", "ai_none", 6 * 3600);
+      throw new Defer("AI yo'q");
+    }
+    // AIsiz rejim: asl matn, hamkor imzosi olib tashlanadi
+    return [{
+      raw_fallback: F.looksRussian(text) ? stripSourceMentions(text, srcUsers) : F.cyrToLat(stripSourceMentions(text, srcUsers)),
+      language: F.looksRussian(text) ? "ru" : "uz",
+      phones: F.extractPhones(text).map(F.fmtPhone),
+      usernames: F.extractUsernames(text).filter((u) => !srcUsers.has(u)).map((u) => "@" + u),
+      links: [],
+      profession: "",
+      title: F.firstLine(text),
+    }, null];
+  }
+
+  async process(post) {
+    const text = post.raw_text || "";
+    const bad = await this.checkText(text);
+    if (bad) return this.reject(post, ...bad);
+    const srcUsers = await this.db.sourceUsernames();
+    const phones = F.extractPhones(text);
+    const users = F.extractUsernames(text).filter((u) => !srcUsers.has(u));
+    if (this.db.get("require_contact") && !phones.length && !users.length) return this.reject(post, "no_contact");
+    const thash = F.textHash(text);
+    const pkey = F.phonesKey(phones);
+    const fkey = F.titleKey(F.firstLine(text));
+    await this.db.run("UPDATE posts SET text_hash=?, phones_key=?, title_key=? WHERE id=?", thash, pkey, fkey, post.id);
+    if (await this.isDuplicate(post.id, thash, pkey, fkey)) return this.reject(post, "duplicate");
+
+    const [data, rej] = await this.analyze(text, post.region, srcUsers);
+    if (rej) return this.reject(post, ...rej);
+    if (this.db.get("require_contact") && !((data.phones || []).length || (data.usernames || []).length || (data.links || []).length)) {
+      return this.reject(post, "no_contact");
+    }
+    if (data.title && !data.raw_fallback) {
+      const tkey = F.titleKey(data.title);
+      await this.db.run("UPDATE posts SET title_key=? WHERE id=?", tkey, post.id);
+      if (await this.isDuplicate(post.id, thash, pkey, tkey)) return this.reject(post, "duplicate");
+    }
+    await this.enqueue(post, data, text);
+  }
+
+  async targetRegions(region, data, text) {
+    if (region !== "butun") return [region];
+    const g = data.region_guess;
+    if (g && REGION_BY_SLUG[g] && g !== "butun") return [g];
+    return detectRegions(text, await this.db.regionWords());
+  }
+
+  async enqueue(post, data, text) {
+    data.salary_tag = F.salaryTag(data.salary_min, data.salary_max, data.salary_currency, data.salary_period, Number(this.db.get("usd_rate")));
+    const regions = await this.targetRegions(post.region, data, text);
+    const effective = regions.length === 1 ? regions[0] : post.region;
+    let channels = [];
+    let toGeneral = post.region === "butun";
+    for (const r of regions) {
+      const rs = await this.db.regionSetting(r);
+      if (!rs.active) continue;
+      channels.push(...(await this.db.routesFor(r)));
+      toGeneral = toGeneral || !!rs.to_general;
+    }
+    const general = this.db.get("general_channel_id");
+    if (toGeneral && general) {
+      const ch = await this.db.one("SELECT active FROM channels WHERE chat_id=?", general);
+      if (ch && ch.active) channels.push(general);
+    }
+    channels = [...new Set(channels)];
+    const status = channels.length ? "queued" : "unrouted";
+    const stmts = [["UPDATE posts SET status=?, region=?, data_json=?, profession=? WHERE id=?",
+      status, effective, JSON.stringify(data), data.profession || "", post.id]];
+    for (const ch of channels) stmts.push(["INSERT OR IGNORE INTO queue(post_id, channel_id, created_at) VALUES(?,?,?)", post.id, ch, now()]);
+    stmts.push(["INSERT INTO events(ts, kind, region, source_id) VALUES(?,?,?,?)", now(), channels.length ? "queued" : "unrouted", effective, post.source_id]);
+    await this.db.batch(stmts);
+  }
+
+  /** Viloyat kanalga ulanganda, kutib turgan postlarni navbatga qo'yadi. */
+  async enqueueUnrouted(region) {
+    const since = now() - Number(this.db.get("queue_ttl_hours")) * 3600;
+    const rows = await this.db.all("SELECT * FROM posts WHERE status='unrouted' AND region=? AND created_at>=?", region, since);
+    for (const r of rows) await this.enqueue(r, JSON.parse(r.data_json), r.raw_text);
+    return rows.length;
+  }
+
+  /** Rad etilgan postni admin buyrug'i bilan tiklash (filtrlarsiz). */
+  async restore(postId) {
+    const row = await this.db.one("SELECT * FROM posts WHERE id=?", postId);
+    if (!row) return "Post topilmadi";
+    const text = row.raw_text || "";
+    const srcUsers = await this.db.sourceUsernames();
+    let data = row.data_json ? JSON.parse(row.data_json) : null;
+    if (!data && this.db.get("ai_enabled")) {
+      try {
+        await this.ai.load();
+        const res = await this.ai.analyze(text, REGION_BY_SLUG[row.region]?.name || REGIONS[0].name);
+        if (res) { verifyContacts(res, text, srcUsers); if (res.language !== "ru") F.latinizeData(res); data = res; }
+      } catch (e) {
+        if (!(e instanceof AIError)) throw e;
+      }
+    }
+    if (!data) {
+      data = {
+        raw_fallback: stripSourceMentions(text, srcUsers),
+        language: F.looksRussian(text) ? "ru" : "uz",
+        phones: F.extractPhones(text).map(F.fmtPhone), usernames: [], links: [], profession: "",
+      };
+    }
+    await this.enqueue(row, data, text);
+    await this.db.run("UPDATE posts SET reject_reason=NULL WHERE id=?", postId);
+    return "✅ Post navbatga qo'yildi";
+  }
+}
+
+/** AI qaytargan aloqa ma'lumotlari asl matnda borligini tekshiradi (o'ylab topilmasin). */
+export function verifyContacts(data, text, srcUsers) {
+  const orig = new Set(F.extractPhones(text));
+  let phones = (data.phones || []).filter((p) => orig.has(F.digitsOf(p)));
+  if (!phones.length && orig.size) phones = [...orig].map(F.fmtPhone);
+  data.phones = phones;
+  const origUsers = new Set(F.extractUsernames(text));
+  data.usernames = (data.usernames || []).map((u) => u.replace(/^@/, "")).filter((u) => origUsers.has(u.toLowerCase()) && !srcUsers.has(u.toLowerCase())).map((u) => "@" + u);
+  const low = text.toLowerCase();
+  data.links = (data.links || []).filter((l) => {
+    const ll = (l || "").toLowerCase();
+    return ll && low.includes(ll) && ![...srcUsers].some((s) => ll.includes("t.me/" + s));
+  }).slice(0, 2);
+}

@@ -1,0 +1,235 @@
+// D1 (SQLite) sxemasi va yordamchi qatlam.
+import { DEFAULT_SETTINGS, DEFAULT_WORDS } from "./defaults.js";
+
+export const now = () => Math.floor(Date.now() / 1000);
+
+export const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  // Hamkor kanallar (faqat ochiq: t.me/s/<username> orqali o'qiladi)
+  `CREATE TABLE IF NOT EXISTS sources (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    title TEXT,
+    region TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    last_id INTEGER,              -- oxirgi ko'rilgan post raqami
+    next_poll_at INTEGER NOT NULL DEFAULT 0,
+    next_check_at INTEGER NOT NULL DEFAULT 0,  -- tahrir/o'chirishni tekshirish vaqti
+    last_ok_at INTEGER,
+    last_post_at INTEGER,
+    error TEXT,
+    fail_count INTEGER NOT NULL DEFAULT 0,
+    added_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS sources_poll ON sources(active, next_poll_at)`,
+  `CREATE TABLE IF NOT EXISTS channels (
+    chat_id INTEGER PRIMARY KEY,
+    username TEXT,
+    title TEXT,
+    signature TEXT,
+    image_file_id TEXT,
+    interval_sec INTEGER,
+    daily_limit INTEGER,
+    active INTEGER NOT NULL DEFAULT 1,
+    bot_ok INTEGER NOT NULL DEFAULT 1,
+    last_post_at INTEGER,
+    added_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS routes (region TEXT NOT NULL, channel_id INTEGER NOT NULL, PRIMARY KEY (region, channel_id))`,
+  `CREATE TABLE IF NOT EXISTS region_settings (region TEXT PRIMARY KEY, active INTEGER NOT NULL DEFAULT 1, to_general INTEGER NOT NULL DEFAULT 1)`,
+  `CREATE TABLE IF NOT EXISTS region_words (region TEXT NOT NULL, word TEXT NOT NULL, PRIMARY KEY (region, word))`,
+  `CREATE TABLE IF NOT EXISTS posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id INTEGER NOT NULL,
+    source_msg_id INTEGER NOT NULL,
+    region TEXT NOT NULL,
+    status TEXT NOT NULL,          -- new | processing | queued | published | rejected | duplicate | closed | expired | unrouted
+    reject_reason TEXT,
+    reject_detail TEXT,
+    raw_text TEXT,
+    data_json TEXT,
+    text_hash TEXT,
+    src_hash TEXT,                 -- hamkor matnining xeshi (tahrirni aniqlash uchun)
+    phones_key TEXT,
+    title_key TEXT,
+    profession TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    UNIQUE (source_id, source_msg_id))`,
+  `CREATE INDEX IF NOT EXISTS posts_hash ON posts(text_hash, created_at)`,
+  `CREATE INDEX IF NOT EXISTS posts_phones ON posts(phones_key, created_at)`,
+  `CREATE INDEX IF NOT EXISTS posts_status ON posts(status, created_at)`,
+  `CREATE TABLE IF NOT EXISTS queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    UNIQUE (post_id, channel_id))`,
+  `CREATE INDEX IF NOT EXISTS queue_channel ON queue(channel_id, priority DESC, id)`,
+  `CREATE TABLE IF NOT EXISTS publications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    region TEXT,
+    profession TEXT,
+    published_at INTEGER NOT NULL,
+    closed INTEGER NOT NULL DEFAULT 0,
+    has_photo INTEGER NOT NULL DEFAULT 0,
+    views INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS pub_post ON publications(post_id)`,
+  `CREATE INDEX IF NOT EXISTS pub_time ON publications(published_at)`,
+  `CREATE TABLE IF NOT EXISTS ads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT,
+    from_chat_id INTEGER NOT NULL,
+    from_message_id INTEGER NOT NULL,
+    buttons_json TEXT,
+    channels_json TEXT NOT NULL,
+    start_at INTEGER NOT NULL,
+    pin_hours INTEGER NOT NULL DEFAULT 0,
+    delete_hours INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS ad_publications (
+    ad_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    published_at INTEGER NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    unpinned INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    views INTEGER,
+    PRIMARY KEY (ad_id, channel_id))`,
+  `CREATE TABLE IF NOT EXISTS blacklist (value TEXT PRIMARY KEY, kind TEXT NOT NULL, added_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS wordlists (kind TEXT NOT NULL, word TEXT NOT NULL, PRIMARY KEY (kind, word))`,
+  `CREATE TABLE IF NOT EXISTS events (
+    ts INTEGER NOT NULL, kind TEXT NOT NULL, region TEXT, source_id INTEGER, channel_id INTEGER, reason TEXT)`,
+  `CREATE INDEX IF NOT EXISTS events_ts ON events(ts)`,
+  `CREATE TABLE IF NOT EXISTS holidays (
+    key TEXT NOT NULL, year INTEGER NOT NULL, date TEXT NOT NULL,
+    confirmed INTEGER NOT NULL DEFAULT 0, reminded INTEGER NOT NULL DEFAULT 0, posted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (key, year))`,
+  `CREATE TABLE IF NOT EXISTS search_posts (channel_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL, posted_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS ai_providers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,            -- workers_ai | claude | gemini | openai
+    name TEXT NOT NULL,
+    api_key TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL,
+    base_url TEXT,
+    priority INTEGER NOT NULL DEFAULT 100,
+    active INTEGER NOT NULL DEFAULT 1,
+    ok_count INTEGER NOT NULL DEFAULT 0,
+    fail_count INTEGER NOT NULL DEFAULT 0,
+    skip_until INTEGER NOT NULL DEFAULT 0,
+    no_json_mode INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    last_error_at INTEGER,
+    last_ok_at INTEGER,
+    added_at INTEGER NOT NULL)`,
+  // Admin panel holati (matn kiritish bosqichlari)
+  `CREATE TABLE IF NOT EXISTS fsm (user_id INTEGER PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL)`,
+  // Bildirishnomalar takrorlanmasligi uchun
+  `CREATE TABLE IF NOT EXISTS notify_log (key TEXT PRIMARY KEY, ts INTEGER NOT NULL)`,
+];
+
+export class DB {
+  constructor(d1) {
+    this.d1 = d1;
+    this.settings = null;
+  }
+
+  async all(sql, ...params) {
+    const r = await this.d1.prepare(sql).bind(...params).all();
+    return r.results || [];
+  }
+
+  async one(sql, ...params) {
+    return (await this.d1.prepare(sql).bind(...params).first()) || null;
+  }
+
+  /** INSERT/UPDATE/DELETE. Qaytaradi: {lastId, changes}. */
+  async run(sql, ...params) {
+    const r = await this.d1.prepare(sql).bind(...params).run();
+    return { lastId: r.meta?.last_row_id, changes: r.meta?.changes ?? 0 };
+  }
+
+  async batch(stmts) {
+    if (!stmts.length) return;
+    await this.d1.batch(stmts.map(([sql, ...p]) => this.d1.prepare(sql).bind(...p)));
+  }
+
+  async migrate() {
+    await this.d1.batch(SCHEMA.map((s) => this.d1.prepare(s)));
+    const cnt = await this.one("SELECT COUNT(*) AS c FROM wordlists");
+    if (!cnt.c) {
+      const stmts = [];
+      for (const [kind, words] of Object.entries(DEFAULT_WORDS)) {
+        for (const w of words) stmts.push(["INSERT OR IGNORE INTO wordlists(kind, word) VALUES(?, ?)", kind, w]);
+      }
+      await this.batch(stmts);
+    }
+  }
+
+  // ---------------------------------------------------------------- sozlamalar
+  async load() {
+    if (this.settings) return;
+    const rows = await this.all("SELECT key, value FROM settings");
+    this.settings = {};
+    for (const r of rows) {
+      try { this.settings[r.key] = JSON.parse(r.value); } catch { /* buzilgan qiymat — standart ishlatiladi */ }
+    }
+  }
+
+  get(key) {
+    if (this.settings && key in this.settings) return this.settings[key];
+    return DEFAULT_SETTINGS[key] ?? null;
+  }
+
+  async set(key, value) {
+    if (this.settings) this.settings[key] = value;
+    await this.run("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      key, JSON.stringify(value));
+  }
+
+  // ---------------------------------------------------------------- ro'yxatlar
+  async words(kind) {
+    return (await this.all("SELECT word FROM wordlists WHERE kind=? ORDER BY word", kind)).map((r) => r.word);
+  }
+
+  async regionWords() {
+    const out = {};
+    for (const r of await this.all("SELECT region, word FROM region_words")) (out[r.region] ||= []).push(r.word);
+    return out;
+  }
+
+  async blacklist() {
+    return new Set((await this.all("SELECT value FROM blacklist")).map((r) => r.value));
+  }
+
+  async event(kind, region = null, sourceId = null, channelId = null, reason = null) {
+    await this.run("INSERT INTO events(ts, kind, region, source_id, channel_id, reason) VALUES(?,?,?,?,?,?)",
+      now(), kind, region, sourceId, channelId, reason);
+  }
+
+  async regionSetting(region) {
+    const r = await this.one("SELECT active, to_general FROM region_settings WHERE region=?", region);
+    return r ? { active: r.active, to_general: r.to_general } : { active: 1, to_general: 1 };
+  }
+
+  async setRegionSetting(region, field, value) {
+    if (!["active", "to_general"].includes(field)) throw new Error("bad field");
+    await this.run("INSERT OR IGNORE INTO region_settings(region) VALUES(?)", region);
+    await this.run(`UPDATE region_settings SET ${field}=? WHERE region=?`, value, region);
+  }
+
+  async routesFor(region) {
+    return (await this.all(
+      "SELECT r.channel_id FROM routes r JOIN channels c ON c.chat_id=r.channel_id WHERE r.region=? AND c.active=1",
+      region)).map((r) => r.channel_id);
+  }
+
+  async sourceUsernames() {
+    return new Set((await this.all("SELECT username FROM sources")).map((r) => r.username.toLowerCase()));
+  }
+}
