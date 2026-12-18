@@ -5,10 +5,11 @@ import { Jobs } from "./jobs.js";
 import { adminIds, makeNotifier } from "./notify.js";
 import { Poller } from "./poller.js";
 import { Processor } from "./processor.js";
+import { Learner } from "./learn.js";
 import { Publisher } from "./publisher.js";
 import { Bot } from "./tg.js";
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 export const ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member"];
 
 export async function sha256hex(s) {
@@ -41,13 +42,14 @@ export async function makeApp(env, { fetchImpl = fetch } = {}) {
   const bot = new Bot(env.BOT_TOKEN, fetchImpl);
   const notify = makeNotifier(env, db, bot);
   const ai = new AI(db, env, notify, fetchImpl);
-  const processor = new Processor(db, ai, notify);
+  const learner = new Learner(db, notify);
+  const processor = new Processor(db, ai, notify, learner);
   processor.bot = bot;
   const publisher = new Publisher(db, bot, notify);
   const poller = new Poller(db, processor, publisher, notify, fetchImpl);
   const admins = () => adminIds(env, db);
-  const jobs = new Jobs(db, bot, notify, publisher, { fetchImpl, admins, kq: env.KQ });
-  return { env, db, bot, notify, ai, processor, publisher, poller, jobs, admins, fetch: (...a) => fetchImpl(...a) };
+  const jobs = new Jobs(db, bot, notify, publisher, { fetchImpl, admins, kq: env.KQ, learner });
+  return { env, db, bot, notify, ai, learner, processor, publisher, poller, jobs, admins, fetch: (...a) => fetchImpl(...a) };
 }
 
 /** Webhook o'rnatilganini tekshiradi; kerak bo'lsa qayta o'rnatadi. */
@@ -106,7 +108,7 @@ export async function step(app, n) {
   if (out.phase === 0) {
     await run("polled", () => app.poller.pollDue(Number(db.get("poll_batch")) || 8));
   } else if (out.phase === 1) {
-    await run("processed", () => app.processor.processPending(Number(db.get("process_batch")) || 4));
+    await run("processed", () => app.processor.processPending(Number(db.get("process_batch")) || 10));
   } else {
     await run("checked", () => app.poller.checkChanges(2));
     app.jobs.used = app.poller.requests;

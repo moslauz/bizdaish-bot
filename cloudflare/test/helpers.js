@@ -103,18 +103,29 @@ export class FakeAI {
       const bad = /pivo|aroq/i.test(text);
       return { choices: [{ message: { content: JSON.stringify({ halal_ok: !bad, reason: bad ? "spirtli ichimlik reklamasi" : "" }) }, finish_reason: "stop" }] };
     }
+    const batch = [...text.matchAll(/<post id="(\d+)"[^>]*>\n([\s\S]*?)\n<\/post>/g)];
+    if (batch.length) {
+      this.batches = (this.batches || 0) + 1;
+      let results = batch.map(([, id, body]) => ({ id: Number(id), ...this.answer(body) }));
+      if (this.dropFromBatch) results = results.filter((r) => r.id !== this.dropFromBatch);
+      return { choices: [{ message: { content: JSON.stringify({ results }) }, finish_reason: "stop" }] };
+    }
+    const data = this.answer(text.split("<post>\n")[1] || "");
+    return { choices: [{ message: { content: JSON.stringify(data) }, finish_reason: "stop" }] };
+  }
+
+  answer(text) {
     const haram = /aroq|kazino/i.test(text);
     const phone = (/(\+?998[\d\s-]{9,15})/.exec(text) || [""])[0].trim();
     const ru = /[а-я]{4}/i.test(text) && !/[ўқғҳ]/i.test(text);
-    const title = (/^([^\n.]+)/.exec(text.split("<post>\n")[1] || "") || ["", "Ishchi"])[1].slice(0, 40);
-    const data = {
+    const title = (/^([^\n.]+)/.exec(text) || ["", "Ishchi"])[1].slice(0, 40);
+    return {
       is_vacancy: !/reklama emas|tabrik/i.test(text), halal_ok: !haram, scam_suspected: false,
       reject_reason: haram ? "spirtli ichimlik" : "", language: ru ? "ru" : "uz", title,
       employer: "Baraka", location: "Namangan", salary_text: "5 000 000 so'm", salary_min: 5000000, salary_max: 5000000,
       salary_currency: "UZS", salary_period: "month", schedule: "09:00-18:00", requirements: ["Tajriba"], benefits: ["Bepul tushlik"],
       phones: phone ? [phone] : [], usernames: [], links: [], profession: "Sotuvchi", region_guess: null,
     };
-    return { choices: [{ message: { content: JSON.stringify(data) }, finish_reason: "stop" }] };
   }
 }
 

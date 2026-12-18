@@ -27,7 +27,8 @@ export const maskKey = (k) => (k && k.length > 8 ? "…" + k.slice(-4) : "****")
 
 // ======================================================================= javobni moslash
 export function extractJson(text) {
-  let t = (text || "").trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
+  // "o'ylaydigan" modellar javob oldidan <think>…</think> yozadi — olib tashlanadi
+  let t = (text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/^[\s\S]*<\/think>/i, "").trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
   let v;
   try { v = JSON.parse(t); } catch {
     const a = t.indexOf("{"), b = t.lastIndexOf("}");
@@ -83,6 +84,57 @@ export function coerce(schema, data) {
 const jsonInstruction = (schema) =>
   "\n\nOutput format: reply with ONLY one JSON object, no markdown and no extra text, matching this JSON schema:\n" + JSON.stringify(schema);
 
+/** Bir so'rovda bir nechta post: {"results": [{id, ...POST_SCHEMA}]} */
+export const BATCH_SCHEMA = {
+  type: "object",
+  properties: {
+    results: {
+      type: "array",
+      items: {
+        ...POST_SCHEMA,
+        properties: { id: { type: "integer" }, ...POST_SCHEMA.properties },
+        required: ["id", ...POST_SCHEMA.required],
+      },
+    },
+  },
+  required: ["results"],
+  additionalProperties: false,
+};
+export const batchContent = (items) =>
+  `There are ${items.length} separate posts below. Analyze EACH post independently, exactly as the rules above say for one post `
+  + "(one post never affects the decision about another). Return one JSON object {\"results\": [...]} with exactly one result per post, "
+  + "in the same order, each result having \"id\" equal to the post's id attribute plus all the fields of the single-post schema.\n\n"
+  + items.map((it, i) => `<post id="${i + 1}" source_region="${it.regionName}">\n${it.text}\n</post>`).join("\n\n");
+
+/** Paket javobini postlarga ajratadi. Yaroqsiz yoki yo'q natija — undefined (keyin alohida so'raladi). */
+export function splitBatch(data, n) {
+  let list = null;
+  if (Array.isArray(data)) list = data;
+  else if (data && typeof data === "object") {
+    let inner = data.results;
+    if (typeof inner === "string") { try { inner = JSON.parse(inner); } catch { /* matn */ } }
+    if (Array.isArray(inner)) list = inner;
+    else if (inner && typeof inner === "object") list = Object.values(inner);
+    else {
+      // boshqa nomdagi ro'yxat ({"posts": [...]}), {"1": {...}, "2": {...}} yoki faqat bitta natija
+      const arr = Object.values(data).find((v) => Array.isArray(v) && v.length && typeof v[0] === "object");
+      if (arr) list = arr;
+      else if ("is_vacancy" in data) list = [{ id: 1, ...data }];
+      else if (Object.values(data).every((v) => v && typeof v === "object" && "is_vacancy" in v)) list = Object.values(data);
+    }
+  }
+  if (!list) throw new Error("javobda results ro'yxati yo'q: " + JSON.stringify(data).slice(0, 160));
+  const out = new Array(n).fill(undefined);
+  list.forEach((r, i) => {
+    if (!r || typeof r !== "object") return;
+    const idx = Number.isInteger(Number(r.id)) && Number(r.id) >= 1 && Number(r.id) <= n ? Number(r.id) - 1 : (list.length === n ? i : -1);
+    if (idx < 0 || out[idx] !== undefined) return;
+    try { out[idx] = coerce(POST_SCHEMA, r); } catch { /* bitta natija buzuq — o'sha post alohida tekshiriladi */ }
+  });
+  if (out.every((x) => x === undefined)) throw new Error("paketdagi natijalarning birortasi ham yaroqli emas: " + JSON.stringify(list).slice(0, 160));
+  return out;
+}
+
 const untilUtcMidnight = () => {
   const d = new Date();
   return Math.ceil((Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1) - d.getTime()) / 1000) + 60;
@@ -116,11 +168,11 @@ export class AI {
     return this.load();
   }
 
-  async add(kind, name, apiKey, model, baseUrl = "") {
+  async add(kind, name, apiKey, model, baseUrl = "", maxBatch = 0) {
     const m = await this.db.one("SELECT COALESCE(MAX(priority), 0) AS m FROM ai_providers");
     const r = await this.db.run(
-      "INSERT INTO ai_providers(kind, name, api_key, model, base_url, priority, added_at) VALUES(?,?,?,?,?,?,?)",
-      kind, name, apiKey || "", model, baseUrl || null, m.m + 10, now());
+      "INSERT INTO ai_providers(kind, name, api_key, model, base_url, priority, added_at, max_batch) VALUES(?,?,?,?,?,?,?,?)",
+      kind, name, apiKey || "", model, baseUrl || null, m.m + 10, now(), maxBatch || 0);
     this.providers = null;
     return r.lastId;
   }
@@ -189,7 +241,8 @@ export class AI {
     try {
       res = await this.env.AI.run(p.model, {
         messages: [{ role: "system", content: SYSTEM_PROMPT + jsonInstruction(schema) }, { role: "user", content: text }],
-        response_format: { type: "json_object" },
+        // paketda JSON rejimi buzuq javob beradi — oddiy matn, JSON keyin ajratib olinadi
+        ...(schema === BATCH_SCHEMA ? {} : { response_format: { type: "json_object" } }),
         max_tokens: maxTokens,
         temperature: 0,
       });
@@ -201,8 +254,8 @@ export class AI {
     }
     let content = res?.choices?.[0]?.message?.content ?? res?.response;
     if (res?.choices?.[0]?.finish_reason === "content_filter") return null;
-    if (content && typeof content === "object") return coerce(schema, content);
-    try { return coerce(schema, extractJson(content || "")); } catch (e) {
+    if (content && typeof content === "object") return this.shape(schema, content);
+    try { return this.shape(schema, extractJson(content || "")); } catch (e) {
       throw new ProviderError(`javobni o'qib bo'lmadi: ${String(e.message).slice(0, 150)}`);
     }
   }
@@ -240,22 +293,33 @@ export class AI {
     if (resp.stop_reason === "refusal") return null;
     if (resp.stop_reason === "max_tokens") throw new ProviderError("javob to'liq emas (max_tokens)");
     const out = (resp.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
-    try { return coerce(schema, extractJson(out)); } catch (e) {
+    try { return this.shape(schema, extractJson(out)); } catch (e) {
       throw new ProviderError(`javobni o'qib bo'lmadi: ${String(e.message).slice(0, 150)}`);
     }
+  }
+
+  /** Paket javobi xom holda qaytadi (splitBatch ajratadi), qolganlari sxemaga moslanadi. */
+  shape(schema, data) {
+    return schema === BATCH_SCHEMA ? data : coerce(schema, data);
   }
 
   endpoint(p) {
     return (p.base_url || KINDS[p.kind]?.base || "").replace(/\/+$/, "");
   }
 
-  async postOpenai(p, body) {
+  headers(p) {
+    const h = { "Content-Type": "application/json" };
+    if (p.api_key) h.Authorization = `Bearer ${p.api_key}`; // ba'zi bepul xizmatlar kalitsiz ishlaydi
+    return h;
+  }
+
+  async postOpenai(p, body, timeout = 30000) {
     try {
       const r = await this.fetch(this.endpoint(p) + "/chat/completions", {
         method: "POST",
-        headers: { Authorization: `Bearer ${p.api_key}`, "Content-Type": "application/json" },
+        headers: this.headers(p),
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(30000), // sekin javob — keyingi xizmatga o'tiladi
+        signal: AbortSignal.timeout(timeout), // sekin javob — keyingi xizmatga o'tiladi
       });
       return [r.status, await r.text()];
     } catch (e) {
@@ -275,23 +339,30 @@ export class AI {
       max_tokens: maxTokens,
     };
     if (!p.no_json_mode) body.response_format = { type: "json_object" };
-    let [status, raw] = await this.postOpenai(p, body);
+    const timeout = schema === BATCH_SCHEMA ? 90000 : 30000;
+    let [status, raw] = await this.postOpenai(p, body, timeout);
     if (status === 400 && body.response_format && /response_format|json/i.test(raw)) {
       delete body.response_format;
       p.no_json_mode = 1;
       await this.db.run("UPDATE ai_providers SET no_json_mode=1 WHERE id=?", p.id);
-      [status, raw] = await this.postOpenai(p, body);
+      [status, raw] = await this.postOpenai(p, body, timeout);
     }
     if (status === 400 && /developer instruction|system (role|message|instruction)/i.test(raw)) {
       // model tizim ko'rsatmasini qabul qilmaydi — ko'rsatma foydalanuvchi xabariga qo'shiladi
       const sys = body.messages.shift().content;
       const u = body.messages[0];
       u.content = Array.isArray(u.content) ? [{ type: "text", text: sys }, ...u.content] : sys + "\n\n" + u.content;
-      [status, raw] = await this.postOpenai(p, body);
+      [status, raw] = await this.postOpenai(p, body, timeout);
     }
     if (status === 401 || status === 403) throw new ProviderError(`API kaliti noto'g'ri yoki ruxsat yo'q (${status})`, 3600, true);
     if (status === 404) throw new ProviderError(`Model yoki manzil topilmadi (404): ${raw.slice(0, 150)}`, 3600, true);
-    if (status === 429) throw new ProviderError("limit tugadi (429)", 600);
+    if (status === 429) {
+      const daily = /per.?day|daily|\bRPD\b|\bTPD\b|free-models-per-day/i.test(raw);
+      throw new ProviderError(daily ? "kunlik limit tugadi (429)" : "limit tugadi (429)", daily ? Math.min(untilUtcMidnight(), 6 * 3600) : 600);
+    }
+    if (status === 413 || (status === 400 && /too large|context length|maximum context|tokens? limit/i.test(raw))) {
+      throw new ProviderError(`so'rov bu xizmat uchun juda katta (${status})`);
+    }
     if (status === 402) throw new ProviderError("hisobda mablag' tugagan (402)", 3600, true);
     if (status === 503 || status === 524 || status === 529) throw new ProviderError(`xizmat band (${status}), 5 daqiqadan keyin qayta uriniladi`, 300);
     if (status >= 400) throw new ProviderError(`API xatosi ${status}: ${raw.slice(0, 200)}`, status >= 500 ? 60 : 600);
@@ -300,7 +371,8 @@ export class AI {
     if (choice.finish_reason === "content_filter") return null;
     let content = choice.message?.content;
     if (Array.isArray(content)) content = content.map((x) => x?.text || "").join("");
-    try { return coerce(schema, extractJson(content || "")); } catch (e) {
+    if (choice.finish_reason === "length") throw new ProviderError("javob to'liq emas (uzunlik chegarasi)");
+    try { return this.shape(schema, extractJson(content || "")); } catch (e) {
       throw new ProviderError(`javobni o'qib bo'lmadi: ${String(e.message).slice(0, 150)}`);
     }
   }
@@ -316,6 +388,35 @@ export class AI {
   analyze(text, regionName) {
     const content = `Source channel region: ${regionName}\n\n<post>\n${text}\n</post>`;
     return this.run((p) => this.callProvider(p, content, null, POST_SCHEMA, 2000));
+  }
+
+  /**
+   * Bir nechta postni bitta so'rovda tekshiradi. items: [{text, regionName}].
+   * Natija: har post uchun ob'ekt yoki undefined (paketda chiqmadi — alohida tekshirish kerak).
+   * null qaytsa — AI paketni tekshirishni rad etdi (postlar alohida tekshiriladi).
+   */
+  async analyzeMany(items) {
+    if (items.length === 1) return [await this.analyze(items[0].text, items[0].regionName)];
+    const one = async (p, part) => {
+      const maxTokens = Math.min(16000, 1300 * part.length + 1000);
+      const raw = await this.callProvider(p, batchContent(part), null, BATCH_SCHEMA, maxTokens);
+      if (raw == null) return null;
+      try { return splitBatch(raw, part.length); } catch (e) {
+        throw new ProviderError(`paket javobini o'qib bo'lmadi: ${String(e.message).slice(0, 120)}`);
+      }
+    };
+    return this.run(async (p) => {
+      // ba'zi xizmatlarda javob uzunligi kichik — paket bo'laklarga bo'linadi
+      const size = p.max_batch > 0 ? p.max_batch : items.length;
+      if (size >= items.length) return one(p, items);
+      const out = [];
+      for (let i = 0; i < items.length; i += size) {
+        const part = items.slice(i, i + size);
+        const r = part.length === 1 ? [await this.callProvider(p, `Source channel region: ${part[0].regionName}\n\n<post>\n${part[0].text}\n</post>`, null, POST_SCHEMA, 2000)] : await one(p, part);
+        out.push(...(r || new Array(part.length).fill(undefined)));
+      }
+      return out;
+    });
   }
 
   /** image: {base64, mediaType} yoki null */
@@ -360,7 +461,7 @@ export class AI {
         const page = await client.models.list({ limit: 50 });
         return page.data.map((m) => m.id);
       }
-      const r = await this.fetch(this.endpoint(p) + "/models", { headers: { Authorization: `Bearer ${p.api_key}` } });
+      const r = await this.fetch(this.endpoint(p) + "/models", { headers: this.headers(p) });
       const raw = await r.text();
       if (r.status >= 400) throw new AIError(`${r.status}: ${raw.slice(0, 150)}`);
       const d = JSON.parse(raw);

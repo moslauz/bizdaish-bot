@@ -8,6 +8,17 @@ export { Scheduler } from "./scheduler.js";
 /** Sozlashdan oldin tekshiruv: t.me o'qish va AI tahlili (natija D1 ga yoziladi). */
 async function selftest(app, body) {
   const out = {};
+  if (Array.isArray(body.batch)) { // paket tekshiruvi: bir so'rovda bir nechta post (only — faqat bitta xizmat)
+    await app.ai.load();
+    if (body.only) app.ai.providers = app.ai.providers.filter((p) => p.id === Number(body.only));
+    const t = Date.now();
+    try {
+      const r = await app.ai.analyzeMany(body.batch.slice(0, 10).map((text) => ({ text, regionName: "Namangan viloyati" })));
+      out.batch = r.map((x) => (x === undefined ? "missing" : x === null ? "refused" : { v: x.is_vacancy, h: x.halal_ok, s: x.scam_suspected, t: x.title, ph: x.phones }));
+    } catch (e) { out.batch_error = String(e.message); }
+    out.batch_ms = Date.now() - t;
+    return out;
+  }
   const t0 = Date.now();
   try {
     const r = await fetchChannel(body.channel || "telegram", { fetchImpl: app.fetch });

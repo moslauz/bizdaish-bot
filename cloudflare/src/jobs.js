@@ -36,8 +36,9 @@ export function holidayKb(key, year) {
 }
 
 export class Jobs {
-  constructor(db, bot, notify, publisher, { fetchImpl = fetch, budget = 35, admins = () => [], kq = null } = {}) {
+  constructor(db, bot, notify, publisher, { fetchImpl = fetch, budget = 35, admins = () => [], kq = null, learner = null } = {}) {
     this.db = db;
+    this.learner = learner;
     this.kq = kq;
     this.admins = admins;
     this.bot = bot;
@@ -82,6 +83,7 @@ export class Jobs {
       ["views", 6 * 3600, () => this.updateViews()],
       ["purge", 12 * 3600, () => this.purge()],
       ["kq", 3600, () => kqSync(this)],
+      ["learn", 3 * 3600, () => this.learner?.maintain()],
     ];
     for (const [name, every, fn] of steps) {
       if (this.left < 5) break;
@@ -401,6 +403,8 @@ export class Jobs {
       ["DELETE FROM events WHERE ts<?", now() - 365 * 86400],
       ["DELETE FROM notify_log WHERE ts<?", now() - 7 * 86400],
       ["DELETE FROM fsm WHERE updated_at<?", now() - 86400],
+      // o'rganish misollari: oxirgi 20 000 tasi saqlanadi
+      ["DELETE FROM ml_examples WHERE created_at < (SELECT MIN(created_at) FROM (SELECT created_at FROM ml_examples ORDER BY created_at DESC LIMIT 20000))"],
     ]);
   }
 

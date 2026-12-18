@@ -39,9 +39,18 @@ Qolganini botning **🧭 Sozlash ro'yxati** bo'limi qadamma-qadam ko'rsatadi:
 | D1 | kuniga 5 mln o'qish, 100 ming yozish | ha |
 | Cloudflare AI | kuniga 10 000 neyron | **~80–100 ta post** |
 
-Kuniga 100 tadan ko'p vakansiya kelsa, botda 🤖 AI xizmatlari → ➕ orqali bepul **Groq** yoki **Gemini**
-kalitini qo'shing. Biri tugasa, keyingisi ishlaydi. Hech biri ishlamasa, postlar tekshiruvsiz chiqmaydi:
-AI qayta ishlaguncha kutib turadi.
+Kuniga 100 tadan ko'p vakansiya kelsa, botda 🤖 AI xizmatlari → 📚 Bepul AI'lar bo'limidan qo'shing:
+u yerda 11 ta bepul xizmat (Gemini, Groq, OpenRouter, Z.ai, Requesty, Kilo, Vaaya, MegaNova, Gonka, CLōD,
+Cloudflare AI) va har birining kalitini olish qo'llanmasi bor. Biri tugasa, keyingisi ishlaydi. Hech biri
+ishlamasa, postlar tekshiruvsiz chiqmaydi: AI qayta ishlaguncha kutib turadi.
+
+AI limitini tejash uchun yana ikkita narsa ishlaydi:
+
+- **Paket.** Bir so'rovda 5 ta post yuboriladi (🤖 AI xizmatlari → 📦 Paket: 1/3/5/8/10).
+- **O'zi o'rganadigan model.** Bot AI qarorlaridan o'rganadi. AI bilan ≥97% mos kelgach, aniq chiqindini
+  (reklama, rezyume, harom, firibgarlik) AI'siz o'zi rad etadi. Vakansiyani qabul qilish har doim AI orqali;
+  har 10-tasi nazorat uchun baribir AI'ga boradi. Aniqlik pasaysa, model o'zi kuzatuvchi rejimiga qaytadi
+  (🤖 AI xizmatlari → 🧠 O'zi o'rganish).
 
 ## Dasturchi uchun
 

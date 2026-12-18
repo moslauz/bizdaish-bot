@@ -59,7 +59,9 @@ export const DEFAULT_SETTINGS = {
   "emergency_active": false,
   "poll_interval_sec": 120,
   "poll_batch": 8,
-  "process_batch": 4
+  "process_batch": 10,
+  "ai_batch": 5,
+  "ml_mode": "auto"
 };
 
 // So'z oxirida bo'sh joy bo'lsa — faqat to'liq so'z; aks holda so'z boshi bo'yicha.

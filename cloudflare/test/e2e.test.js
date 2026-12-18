@@ -188,7 +188,7 @@ test("to'liq oqim", async () => {
   // ---- barcha menyular xatosiz ochiladi
   const screens = ["m", "status", "rg", "rg:namangan", `sv:${src.id}`, "rt", "ch", `cv:${GENERAL}`, `cv:${NAMANGAN}`,
     "fl", "wl:stop", "wl:halal", "bl", "hl", "rj", `rjv:${rej.id}`, "q", "st", "st7", "st30", "stp", "sts", "stu",
-    "se", "seb", "hol", "emg", "ad", "adh", `adv:${ad.id}`, "adp", "ai", "aia", "aiv:1", "setup"];
+    "se", "seb", "hol", "emg", "ad", "adh", `adv:${ad.id}`, "adp", "ai", "aia", "aiv:1", "aig", "aig:zai", "aig:kilo", "aiml", "aimt", "aib", "setup"];
   for (const s of screens) {
     tg.clear();
     await send(cbq(ADMIN, s));
@@ -205,7 +205,7 @@ test("to'liq oqim", async () => {
   await send(msg(ADMIN, "+"));
   a = await app();
   const groq = await a.db.one("SELECT * FROM ai_providers WHERE name='Groq'");
-  assert.equal(groq.model, "llama-3.3-70b-versatile");
+  assert.equal(groq.model, "openai/gpt-oss-120b");
   assert.equal(groq.base_url, "https://api.groq.com/openai/v1");
 
   // ---- sozlamalar: son kiritish va xato qiymat
@@ -522,4 +522,135 @@ test("AI qo'shish: kalit boshqa xizmatniki bo'lsa (Groq o'rniga xAI) — to'g'ri
   const d = JSON.parse(st.data);
   assert.equal(d.base_url, "https://api.x.ai/v1");
   assert.equal(d.action, "ai_add_model");
+});
+
+test("AI paket: bir so'rovda bir nechta post; paketdan tushib qolgani alohida so'raladi", async () => {
+  const { extractJson, splitBatch } = await import("../src/ai.js");
+  assert.deepEqual(extractJson('<think>{"x": 1} haqida o\'ylayman</think>\n{"a": 2}'), { a: 2 });
+  assert.throws(() => splitBatch({ nothing: 1 }, 2));
+
+  const { env, ai, fetchImpl } = makeEnv();
+  const app = await makeApp(env, { fetchImpl });
+  const db = app.db;
+  await app.ai.load();
+  const texts = [
+    "Namangan shahridagi do'konga sotuvchi kerak. Maosh 4 mln so'm. Tel: +998 90 111 22 33",
+    "Restoranga oshpaz kerak. Maosh 6 mln. Tel: +998 91 222 33 44",
+    "Barga ofitsiant kerak, aroq sotiladi. Tel: +998 93 333 44 55",
+    "Bu reklama emas, kursimizga yoziling. Tel: +998 94 444 55 66",
+    "Omborga yukchi kerak. Kunlik 200 ming. Tel: +998 95 555 66 77",
+    "Qurilishga usta kerak. Maosh kelishiladi. Tel: +998 97 666 77 88",
+  ];
+  const now = Math.floor(Date.now() / 1000);
+  for (const [i, t] of texts.entries()) {
+    await db.run("INSERT INTO posts(source_id, source_msg_id, region, status, raw_text, created_at) VALUES(1, ?, 'namangan', 'new', ?, ?)", i + 1, t, now);
+  }
+  ai.calls = 0; ai.batches = 0;
+  ai.dropFromBatch = 2; // AI paketda 2-postni tushirib qoldiradi
+  await db.set("ai_batch", 5);
+  await app.processor.processPending(10);
+  // 3-post so'z filtrida rad etiladi; qolgan 5 tasi bitta paketda, tushib qolgan 2-post alohida
+  assert.equal(ai.batches, 1);
+  assert.equal(ai.calls, 2);
+  const st = Object.fromEntries((await db.all("SELECT source_msg_id, status, reject_reason FROM posts")).map((r) => [r.source_msg_id, r.reject_reason || r.status]));
+  assert.equal(st[3], "halal");
+  assert.equal(st[4], "not_vacancy");
+  for (const k of [1, 2, 5, 6]) assert.ok(["queued", "unrouted"].includes(st[k]), `${k}: ${st[k]}`);
+  // AI qarorlari model uchun misol bo'lib saqlanadi
+  assert.equal((await db.one("SELECT COUNT(*) AS n FROM ml_examples WHERE source='ai'")).n, 5);
+  assert.equal((await db.one("SELECT label FROM ml_examples WHERE source='rule'")).label, "halal");
+});
+
+test("o'zini o'qitadigan model: sinovdan o'tgach faqat aniq chiqindini AI'siz rad etadi, qabul qilmaydi", async () => {
+  const { features, train, predict, CONF } = await import("../src/learn.js");
+  const jobs = (i) => `Do'konga sotuvchi kerak ${i}. Maosh ${3 + (i % 5)} mln so'm. Ish vaqti 9:00-18:00. Tel: +998 90 ${100 + i} 22 33`;
+  const junk = (i) => `Ingliz tili kursiga yoziling ${i}! Chegirma 50%, birinchi dars bepul. Kanalga obuna bo'ling t.me/+abc${i}`;
+  const ex = [];
+  for (let i = 0; i < 200; i++) ex.push({ label: "ok", feats: features(jobs(i)) }, { label: "not_vacancy", feats: features(junk(i)) });
+  const model = train(ex);
+  const pj = predict(model, features(junk(999)));
+  assert.equal(pj.label, "not_vacancy");
+  assert.ok(pj.p >= CONF);
+  assert.equal(predict(model, features(jobs(999))).label, "ok");
+
+  const { env, ai, fetchImpl } = makeEnv();
+  const app = await makeApp(env, { fetchImpl });
+  const db = app.db;
+  await app.ai.load();
+  const t0 = Math.floor(Date.now() / 1000) - 1000;
+  // AI qarorlari tarixi + kuzatuvdagi ishonchli bashoratlar (AI bilan mos)
+  for (let i = 0; i < 400; i++) {
+    const bad = i % 2 === 1;
+    await db.run("INSERT INTO ml_examples(post_id, label, feats, source, pred, pred_p, created_at) VALUES(?,?,?,?,?,?,?)",
+      10000 + i, bad ? "not_vacancy" : "ok", features(bad ? junk(i) : jobs(i)).join(" "), "ai", bad ? "not_vacancy" : "ok", 0.999, t0 + i);
+  }
+  // kuzatuv rejimida — hamma post AI'ga boradi
+  await db.set("ml_mode", "shadow");
+  let r = await app.learner.maintain();
+  assert.equal(r.trained, true);
+  assert.equal(r.trusted, true);
+  assert.equal(await app.learner.trusted(), false, "shadow rejimida o'zi qaror qilmaydi");
+
+  await db.set("ml_mode", "auto");
+  await app.learner.maintain();
+  assert.equal(await app.learner.trusted(), true);
+  const now = Math.floor(Date.now() / 1000);
+  for (let i = 0; i < 10; i++) {
+    await db.run("INSERT INTO posts(source_id, source_msg_id, region, status, raw_text, created_at) VALUES(1, ?, 'namangan', 'new', ?, ?)", 500 + i, junk(500 + i) + ` reklama emas. Tel: +998 99 ${100 + i} 11 22`, now);
+  }
+  await db.run("INSERT INTO posts(source_id, source_msg_id, region, status, raw_text, created_at) VALUES(1, 600, 'namangan', 'new', ?, ?)", jobs(600), now);
+  ai.calls = 0;
+  await app.processor.processPending(20);
+  const model10 = await db.all("SELECT reject_detail FROM posts WHERE source_msg_id BETWEEN 500 AND 509 AND reject_detail LIKE '%model%'");
+  assert.equal(model10.length, 9, "10 tadan 9 tasini model o'zi rad etdi, 1 tasi nazorat uchun AI'ga bordi");
+  const vac = await db.one("SELECT status FROM posts WHERE source_msg_id=600");
+  assert.ok(["queued", "unrouted"].includes(vac.status), "vakansiya baribir AI orqali qabul qilinadi");
+  assert.ok(ai.calls >= 1);
+
+  // aniqlik pasaysa — model yana kuzatuvchi bo'ladi
+  await db.run("UPDATE ml_examples SET label='ok' WHERE pred='not_vacancy'");
+  r = await app.learner.maintain();
+  assert.equal(r.trusted, false);
+  assert.equal(await app.learner.trusted(), false);
+});
+
+test("kalitsiz bepul AI qo'shish (Kilo) va qo'llanmalar", async () => {
+  const { PRESETS, FREE_PRESETS, guideText } = await import("../src/admin/aipanel.js");
+  assert.ok(FREE_PRESETS.length >= 10, "kamida 10 ta bepul AI");
+  for (const id of FREE_PRESETS) {
+    const p = PRESETS[id];
+    assert.ok(p.limit && p.steps.length, id);
+    if (p.kind === "openai") assert.match(p.base, /^https:\/\//, id);
+    assert.ok(p.model, id);
+    assert.match(guideText(id), /Kalitni olish/);
+  }
+  const { env, fetchImpl } = makeEnv();
+  const app = async () => makeApp(env, { fetchImpl });
+  await (await app()).db.set("admin_id", ADMIN);
+  await handleUpdate(await app(), cbq(ADMIN, "aia:kilo"));
+  await handleUpdate(await app(), msg(ADMIN, "+"));
+  const row = await (await app()).db.one("SELECT * FROM ai_providers WHERE name LIKE 'Kilo%'");
+  assert.equal(row.api_key, "");
+  assert.equal(row.model, "kilo-auto/free");
+  const a = await app();
+  assert.deepEqual(a.ai.headers(row), { "Content-Type": "application/json" }, "kalitsiz xizmatga Authorization yuborilmaydi");
+  await handleUpdate(await app(), cbq(ADMIN, "aia:clod"));
+  await handleUpdate(await app(), msg(ADMIN, "clod_test_key_1234567890"));
+  await handleUpdate(await app(), msg(ADMIN, "+"));
+  assert.equal((await (await app()).db.one("SELECT max_batch FROM ai_providers WHERE name='CLōD'")).max_batch, 2);
+});
+
+test("javobi qisqa xizmatda paket bo'laklarga bo'linadi", async () => {
+  const { env, ai, fetchImpl } = makeEnv();
+  const app = await makeApp(env, { fetchImpl });
+  await app.ai.load();
+  await app.db.run("UPDATE ai_providers SET max_batch=2");
+  await app.ai.reload();
+  ai.calls = 0; ai.batches = 0;
+  const items = [1, 2, 3, 4, 5].map((i) => ({ text: `Sotuvchi ${i} kerak. Tel: +998 90 00${i} 11 22`, regionName: "Namangan" }));
+  const res = await app.ai.analyzeMany(items);
+  assert.equal(res.length, 5);
+  assert.ok(res.every((r) => r && r.is_vacancy));
+  assert.equal(ai.batches, 2);
+  assert.equal(ai.calls, 3);
 });

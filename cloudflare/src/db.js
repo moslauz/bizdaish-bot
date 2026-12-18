@@ -59,6 +59,16 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS tg_users (username TEXT PRIMARY KEY, kind TEXT NOT NULL, checked_at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS posts_phones ON posts(phones_key, created_at)`,
   `CREATE INDEX IF NOT EXISTS posts_status ON posts(status, created_at)`,
+  `CREATE TABLE IF NOT EXISTS ml_examples (
+    post_id INTEGER PRIMARY KEY,
+    label TEXT NOT NULL,
+    feats TEXT NOT NULL,
+    source TEXT NOT NULL,
+    pred TEXT,
+    pred_p REAL,
+    created_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS ml_examples_t ON ml_examples(created_at)`,
+  `CREATE TABLE IF NOT EXISTS ml_model (id INTEGER PRIMARY KEY, data TEXT NOT NULL, n INTEGER NOT NULL, trained_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     post_id INTEGER NOT NULL,
@@ -165,6 +175,7 @@ export class DB {
     await this.d1.batch(SCHEMA.map((s) => this.d1.prepare(s)));
     for (const sql of ["ALTER TABLE posts ADD COLUMN raw_html TEXT", "ALTER TABLE sources ADD COLUMN auto INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE sources ADD COLUMN kq_miss INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE ai_providers ADD COLUMN max_batch INTEGER NOT NULL DEFAULT 0",
       "CREATE TABLE IF NOT EXISTS source_skip (username TEXT PRIMARY KEY, added_at INTEGER NOT NULL)"]) {
       try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
     }

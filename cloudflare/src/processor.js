@@ -1,6 +1,7 @@
 // Kelgan postni qayta ishlash: filtrlar → takrorlanish → AI → navbatga qo'yish.
 import * as F from "./filters.js";
 import { AIError } from "./ai.js";
+import { LABEL_TEXT, labelOf } from "./learn.js";
 import { now } from "./db.js";
 import { stripSourceMentions } from "./formatter.js";
 import { cleanOriginal, textToTg, usernamesIn } from "./original.js";
@@ -24,10 +25,11 @@ export const REASONS = {
 export class Defer extends Error {}
 
 export class Processor {
-  constructor(db, ai, notify) {
+  constructor(db, ai, notify, learner = null) {
     this.db = db;
     this.ai = ai;
     this.notify = notify;
+    this.learner = learner;
   }
 
   /** Yangi postlarni bazaga yozadi (qayta ishlash keyinroq, navbat bilan). */
@@ -48,29 +50,128 @@ export class Processor {
     return n;
   }
 
-  /** Navbatdagi "new" postlarni qayta ishlaydi. */
+  /** Navbatdagi "new" postlarni qayta ishlaydi (AI'ga paket bilan yuboriladi). */
   async processPending(limit) {
     if (now() < (this.db.get("ai_defer_until") || 0)) return 0;
     // Uzilib qolganlarni qaytarish
     await this.db.run("UPDATE posts SET status='new', attempts=attempts+1 WHERE status='processing' AND created_at<? AND attempts<3", now() - 600);
     await this.db.run("UPDATE posts SET status='rejected', reject_reason='error' WHERE status='processing' AND created_at<? AND attempts>=3", now() - 600);
     const rows = await this.db.all("SELECT * FROM posts WHERE status='new' ORDER BY id LIMIT ?", limit);
+    const claimed = [];
     for (const post of rows) {
-      const claimed = await this.db.run("UPDATE posts SET status='processing' WHERE id=? AND status='new'", post.id);
-      if (!claimed.changes) continue;
+      const r = await this.db.run("UPDATE posts SET status='processing' WHERE id=? AND status='new'", post.id);
+      if (r.changes) claimed.push(post);
+    }
+    await this.processPosts(claimed);
+    return rows.length;
+  }
+
+  /** Bitta post (testlar va eski chaqiruvlar uchun). */
+  async process(post) {
+    return this.processPosts([post], true);
+  }
+
+  /** Filtrlar → takror → (model) → AI paket → navbat. */
+  async processPosts(posts, throwDefer = false) {
+    const ready = [];
+    for (const post of posts) {
       try {
-        await this.process(post);
+        const prep = await this.prepare(post);
+        if (prep) ready.push(prep);
       } catch (e) {
-        if (e instanceof Defer) {
-          await this.db.run("UPDATE posts SET status='new' WHERE id=?", post.id);
-          await this.db.set("ai_defer_until", now() + 300);
-          break;
-        }
         console.error("post", post.id, e);
         await this.reject(post, "error", String(e.message || e));
       }
     }
-    return rows.length;
+    if (!ready.length) return;
+    if (!this.db.get("ai_enabled")) {
+      for (const prep of ready) await this.safeFinish(prep, this.fallbackData(prep.text, prep.srcUsers));
+      return;
+    }
+    // o'zini o'qitgan model: aniq chiqindini AI'siz rad etadi (ishonchli bo'lsa)
+    const toAi = [];
+    for (const prep of ready) {
+      if (this.learner) {
+        try {
+          prep.pred = await this.learner.predictText(prep.post.raw_text || "");
+          if (prep.pred?.label && await this.learner.decide(prep.pred)) {
+            await this.reject(prep.post, prep.pred.label, `🧠 model: ${LABEL_TEXT[prep.pred.label]} (${(prep.pred.p * 100).toFixed(1)}%)`);
+            continue;
+          }
+        } catch (e) {
+          console.warn("model xatosi", e.message);
+        }
+      }
+      toAi.push(prep);
+    }
+    await this.ai.load();
+    if (toAi.length && !this.ai.available) {
+      await this.notify("⚠️ Faol AI xizmati yo'q — postlar kutib turibdi.\n🤖 AI xizmatlari bo'limida AI qo'shing yoki Sozlamalarda AIni o'chiring.", "ai_none", 6 * 3600);
+      return this.deferAll(toAi, "AI yo'q", throwDefer);
+    }
+    const size = Math.max(1, Math.min(10, Number(this.db.get("ai_batch")) || 1));
+    for (let i = 0; i < toAi.length; i += size) {
+      const chunk = toAi.slice(i, i + size);
+      let results;
+      try {
+        results = await this.askAi(chunk);
+      } catch (e) {
+        if (!(e instanceof AIError)) throw e;
+        console.warn("AI xatosi:", e.message);
+        await this.notify(
+          `⚠️ AI hozir ishlamayapti: ${e.message.slice(0, 300)}\n\n`
+          + "Postlar tekshiruvsiz joylanmaydi — AI qayta ishlaguncha kutib turadi (24 soatdan keyin eskiradi).\n"
+          + "Tezroq hal qilish: 🤖 AI xizmatlari → ➕ bepul AI qo'shing (📚 qo'llanmada 10+ bepul xizmat bor).", "ai_down", 6 * 3600);
+        return this.deferAll(toAi.slice(i), e.message, throwDefer);
+      }
+      for (let j = 0; j < chunk.length; j++) {
+        const prep = chunk[j];
+        const res = results[j];
+        try {
+          if (this.learner && res) await this.learner.record(prep.post.id, labelOf(res), prep.post.raw_text || "", "ai", prep.pred, prep.pred?.feats);
+        } catch (e) {
+          console.warn("misol saqlanmadi", e.message);
+        }
+        const [data, rej] = this.interpret(res, prep.text, prep.srcUsers);
+        if (rej) await this.reject(prep.post, ...rej);
+        else await this.safeFinish(prep, data);
+      }
+    }
+  }
+
+  /** Paketni AI'ga yuboradi; paketdan chiqmagan postlar alohida so'raladi. */
+  async askAi(chunk) {
+    const items = chunk.map((p) => ({ text: p.text, regionName: REGION_BY_SLUG[p.post.region]?.name || p.post.region }));
+    let results = null;
+    if (items.length > 1) {
+      try {
+        results = await this.ai.analyzeMany(items);
+      } catch (e) {
+        if (!(e instanceof AIError)) throw e;
+        console.warn("paket ishlamadi, alohida yuboriladi:", e.message);
+      }
+    }
+    if (!results) results = new Array(items.length).fill(undefined);
+    for (let k = 0; k < items.length; k++) {
+      if (results[k] !== undefined) continue;
+      results[k] = await this.ai.analyze(items[k].text, items[k].regionName); // AIError — yuqoriga
+    }
+    return results;
+  }
+
+  async deferAll(preps, why, throwDefer) {
+    for (const prep of preps) await this.db.run("UPDATE posts SET status='new' WHERE id=?", prep.post.id);
+    await this.db.set("ai_defer_until", now() + 300);
+    if (throwDefer) throw new Defer(why);
+  }
+
+  async safeFinish(prep, data) {
+    try {
+      await this.finish(prep, data);
+    } catch (e) {
+      console.error("post", prep.post.id, e);
+      await this.reject(prep.post, "error", String(e.message || e));
+    }
   }
 
   async reject(post, code, detail = "") {
@@ -132,37 +233,36 @@ export class Processor {
     return null;
   }
 
-  /** AI tahlili. [data, rad_sababi] */
+  /** AI tahlili (bitta post). [data, rad_sababi]. AI ishlamasa — Defer. */
   async analyze(text, region, srcUsers) {
     const regionName = REGION_BY_SLUG[region]?.name || region;
-    if (this.db.get("ai_enabled")) {
-      await this.ai.load();
-      if (this.ai.available) {
-        let res;
-        try {
-          res = await this.ai.analyze(text, regionName);
-        } catch (e) {
-          if (!(e instanceof AIError)) throw e;
-          console.warn("AI xatosi:", e.message);
-          await this.notify(
-            `⚠️ AI hozir ishlamayapti: ${e.message.slice(0, 300)}\n\n`
-            + "Postlar tekshiruvsiz joylanmaydi — AI qayta ishlaguncha kutib turadi (24 soatdan keyin eskiradi).\n"
-            + "Tezroq hal qilish: 🤖 AI xizmatlari → ➕ bepul Groq yoki Gemini kalitini qo'shing.", "ai_down", 6 * 3600);
-          throw new Defer(e.message);
-        }
-        if (res === null) return [null, ["ai_refusal", ""]];
-        if (!res.is_vacancy) return [null, ["not_vacancy", res.reject_reason]];
-        if (!res.halal_ok) return [null, ["halal", res.reject_reason]];
-        if (res.scam_suspected) return [null, ["scam", res.reject_reason]];
-        verifyContacts(res, text, srcUsers);
-        if (res.language !== "ru") F.latinizeData(res);
-        return [res, null];
-      }
-      await this.notify("⚠️ Faol AI xizmati yo'q — postlar kutib turibdi.\n🤖 AI xizmatlari bo'limida AI qo'shing yoki Sozlamalarda AIni o'chiring.", "ai_none", 6 * 3600);
-      throw new Defer("AI yo'q");
+    if (!this.db.get("ai_enabled")) return [this.fallbackData(text, srcUsers), null];
+    await this.ai.load();
+    if (!this.ai.available) throw new Defer("AI yo'q");
+    let res;
+    try {
+      res = await this.ai.analyze(text, regionName);
+    } catch (e) {
+      if (!(e instanceof AIError)) throw e;
+      throw new Defer(e.message);
     }
-    // AIsiz rejim: asl matn, hamkor imzosi olib tashlanadi
-    return [{
+    return this.interpret(res, text, srcUsers);
+  }
+
+  /** AI javobini qarorga aylantiradi. [data, rad_sababi] */
+  interpret(res, text, srcUsers) {
+    if (res == null) return [null, ["ai_refusal", ""]];
+    if (!res.is_vacancy) return [null, ["not_vacancy", res.reject_reason]];
+    if (!res.halal_ok) return [null, ["halal", res.reject_reason]];
+    if (res.scam_suspected) return [null, ["scam", res.reject_reason]];
+    verifyContacts(res, text, srcUsers);
+    if (res.language !== "ru") F.latinizeData(res);
+    return [res, null];
+  }
+
+  /** AIsiz rejim: asl matn, hamkor imzosi olib tashlanadi. */
+  fallbackData(text, srcUsers) {
+    return {
       raw_fallback: F.looksRussian(text) ? stripSourceMentions(text, srcUsers) : F.cyrToLat(stripSourceMentions(text, srcUsers)),
       language: F.looksRussian(text) ? "ru" : "uz",
       phones: F.extractPhones(text).map(F.fmtPhone),
@@ -170,27 +270,38 @@ export class Processor {
       links: [],
       profession: "",
       title: F.firstLine(text),
-    }, null];
+    };
   }
 
-  async process(post) {
+  /** AI'gacha bo'lgan tekshiruvlar. Rad etilsa null, aks holda AI'ga tayyor ma'lumot. */
+  async prepare(post) {
     const text = post.raw_text || "";
     const bad = await this.checkText(text);
-    if (bad) return this.reject(post, ...bad);
+    if (bad) {
+      // so'z filtri ushlagan harom/firibgarlik — model uchun ham misol
+      if (this.learner && (bad[0] === "halal" || bad[0] === "scam")) await this.learner.record(post.id, bad[0], text, "rule").catch(() => {});
+      await this.reject(post, ...bad);
+      return null;
+    }
     const srcUsers = await this.db.sourceUsernames();
     const phones = F.extractPhones(text);
     const users = F.extractUsernames(text).filter((u) => !srcUsers.has(u));
-    if (this.db.get("require_contact") && !phones.length && !users.length && !F.extractLinks(text).length) return this.reject(post, "no_contact");
+    if (this.db.get("require_contact") && !phones.length && !users.length && !F.extractLinks(text).length) {
+      await this.reject(post, "no_contact");
+      return null;
+    }
     const thash = F.textHash(text);
     const pkey = F.phonesKey(phones);
     const fkey = F.titleKey(F.firstLine(text));
     await this.db.run("UPDATE posts SET text_hash=?, phones_key=?, title_key=? WHERE id=?", thash, pkey, fkey, post.id);
-    if (await this.isDuplicate(post.id, thash, pkey, fkey)) return this.reject(post, "duplicate");
+    if (await this.isDuplicate(post.id, thash, pkey, fkey)) { await this.reject(post, "duplicate"); return null; }
     // matni sal o'zgartirilgan qayta e'lon (AI'ga yubormasdan, limitni tejaydi)
-    if (await this.similarDuplicate(post.id, text, phones)) return this.reject(post, "duplicate", "o'xshash matn, bir xil telefon");
+    if (await this.similarDuplicate(post.id, text, phones)) { await this.reject(post, "duplicate", "o'xshash matn, bir xil telefon"); return null; }
+    return { post, text, srcUsers, thash, pkey };
+  }
 
-    const [data, rej] = await this.analyze(text, post.region, srcUsers);
-    if (rej) return this.reject(post, ...rej);
+  /** AI'dan keyingi tekshiruvlar va navbatga qo'yish. */
+  async finish({ post, text, thash, pkey }, data) {
     if (this.db.get("require_contact") && !((data.phones || []).length || (data.usernames || []).length || (data.links || []).length)) {
       return this.reject(post, "no_contact");
     }
@@ -303,6 +414,10 @@ export class Processor {
     }
     await this.enqueue(row, data, text);
     await this.db.run("UPDATE posts SET reject_reason=NULL WHERE id=?", postId);
+    // admin tuzatishi — model shundan o'rganadi
+    if (this.learner && ["not_vacancy", "halal", "scam", "ai_refusal"].includes(row.reject_reason)) {
+      await this.learner.record(postId, "ok", text, "admin").catch(() => {});
+    }
     return "✅ Post navbatga qo'yildi";
   }
 }
