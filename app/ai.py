@@ -53,7 +53,10 @@ Rules:
 2. {HALAL_RULES}
 3. scam_suspected: true if the post shows fraud signs: upfront payment, fees for documents/training/visa,
    deposits, jobs abroad via intermediaries, unrealistic pay for little work, crypto/forex/investment,
-   "earn from home" schemes, or no clear employer and job. If in doubt, mark it as suspected.
+   "earn from home" schemes, or no clear employer and job. Also: paid tasks such as liking, subscribing, writing
+   reviews or watching videos for money; "online operator/manager" work with no company named and daily pay in
+   dollars; agencies charging for placement, medical checks, uniforms or training; contact only through a bot that
+   asks for registration or a fee. If in doubt, mark it as suspected.
 4. reject_reason: if is_vacancy=false, halal_ok=false or scam_suspected=true, give a short reason in Uzbek (Latin),
    otherwise an empty string.
 5. language: "ru" if the post is in Russian, otherwise "uz".

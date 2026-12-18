@@ -85,15 +85,28 @@ export class Publisher {
       if (ch.daily_limit) {
         const c = await this.db.one("SELECT COUNT(*) AS c FROM publications WHERE channel_id=? AND published_at>=?", ch.chat_id, localDayStart());
         if (c.c >= ch.daily_limit) continue;
+        // kunlik limit kun bo'yi teng taqsimlanadi: qolgan vaqt / qolgan postlar
+        if (this.db.get("smart_pacing") !== false && ch.last_post_at && now() - ch.last_post_at < this.pace(ch.daily_limit - c.c)) continue;
       }
+      // eng to'liq e'lon oldin; har 1 ball ≈ 30 daqiqa yangilikka teng (admin "keyingi" qilgani — 100 ball)
       const item = await this.db.one(
-        "SELECT q.id, q.post_id FROM queue q JOIN posts p ON p.id=q.post_id WHERE q.channel_id=? AND p.status='queued' ORDER BY q.priority DESC, q.id LIMIT 1",
+        "SELECT q.id, q.post_id FROM queue q JOIN posts p ON p.id=q.post_id WHERE q.channel_id=? AND p.status='queued' ORDER BY q.priority*1800 + q.created_at DESC, q.id LIMIT 1",
         ch.chat_id);
       if (!item) continue;
       if (await this.publish(item.id, item.post_id, ch)) sent++;
       if (now() < (this.db.get("flood_until") || 0)) break;
     }
     return sent;
+  }
+
+  /** Qolgan `left` ta postni tungi tanaffusgacha teng taqsimlash uchun oraliq (soniya). */
+  pace(left) {
+    if (left <= 0) return Infinity;
+    const t = localNow();
+    const start = this.db.get("night_start"), end = this.db.get("night_end");
+    let until = (start === end ? 24 * 60 : toMin(start)) - (t.h * 60 + t.mi);
+    if (until <= 0) until += 24 * 60;
+    return Math.floor((until * 60) / left * 0.9);
   }
 
   async publish(queueId, postId, ch) {

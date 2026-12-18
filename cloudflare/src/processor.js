@@ -89,6 +89,34 @@ export class Processor {
     return row != null;
   }
 
+  /** Telefon bo'yicha so'nggi postlar. Kanal reklamasi raqami (turli kasblarda uchraydi) hisobga olinmaydi. */
+  async postsByPhone(postId, phone) {
+    const since = now() - Number(this.db.get("dup_days")) * 86400;
+    const rows = await this.db.all(
+      "SELECT raw_text, profession FROM posts WHERE id<>? AND created_at>=? AND status IN ('processing','queued','published','closed','unrouted') "
+      + "AND phones_key LIKE ? ORDER BY id DESC LIMIT 30", postId, since, `%${phone}%`);
+    const profs = new Set(rows.map((r) => profKey(r.profession)).filter(Boolean));
+    return profs.size >= 3 ? [] : rows;
+  }
+
+  async similarDuplicate(postId, text, phones) {
+    const mine = tokens(text);
+    if (mine.size < 8) return false;
+    for (const ph of phones.slice(0, 3)) {
+      for (const r of await this.postsByPhone(postId, ph)) if (similar(mine, tokens(r.raw_text))) return true;
+    }
+    return false;
+  }
+
+  async professionDuplicate(postId, data) {
+    const prof = profKey(data.profession);
+    if (!prof) return false;
+    for (const ph of (data.phones || []).map(F.digitsOf).filter((d) => d.length === 9).slice(0, 3)) {
+      if ((await this.postsByPhone(postId, ph)).some((r) => profKey(r.profession) === prof)) return true;
+    }
+    return false;
+  }
+
   /** Kalit so'z filtrlari. Rad etilsa [kod, tafsilot]. */
   async checkText(text) {
     if ((text || "").trim().length < Number(this.db.get("min_text_len"))) return ["short", ""];
@@ -158,6 +186,8 @@ export class Processor {
     const fkey = F.titleKey(F.firstLine(text));
     await this.db.run("UPDATE posts SET text_hash=?, phones_key=?, title_key=? WHERE id=?", thash, pkey, fkey, post.id);
     if (await this.isDuplicate(post.id, thash, pkey, fkey)) return this.reject(post, "duplicate");
+    // matni sal o'zgartirilgan qayta e'lon (AI'ga yubormasdan, limitni tejaydi)
+    if (await this.similarDuplicate(post.id, text, phones)) return this.reject(post, "duplicate", "o'xshash matn, bir xil telefon");
 
     const [data, rej] = await this.analyze(text, post.region, srcUsers);
     if (rej) return this.reject(post, ...rej);
@@ -169,6 +199,7 @@ export class Processor {
       await this.db.run("UPDATE posts SET title_key=? WHERE id=?", tkey, post.id);
       if (await this.isDuplicate(post.id, thash, pkey, tkey)) return this.reject(post, "duplicate");
     }
+    if (!data.raw_fallback && await this.professionDuplicate(post.id, data)) return this.reject(post, "duplicate", "bir xil telefon va kasb");
     await this.enqueue(post, data, text);
   }
 
@@ -233,7 +264,8 @@ export class Processor {
     const status = channels.length ? "queued" : "unrouted";
     const stmts = [["UPDATE posts SET status=?, region=?, data_json=?, profession=? WHERE id=?",
       status, effective, JSON.stringify(data), data.profession || "", post.id]];
-    for (const ch of channels) stmts.push(["INSERT OR IGNORE INTO queue(post_id, channel_id, created_at) VALUES(?,?,?)", post.id, ch, now()]);
+    const score = qualityScore(data);
+    for (const ch of channels) stmts.push(["INSERT OR IGNORE INTO queue(post_id, channel_id, priority, created_at) VALUES(?,?,?,?)", post.id, ch, score, now()]);
     stmts.push(["INSERT INTO events(ts, kind, region, source_id) VALUES(?,?,?,?)", now(), channels.length ? "queued" : "unrouted", effective, post.source_id]);
     await this.db.batch(stmts);
   }
@@ -296,4 +328,44 @@ export function verifyContacts(data, text, srcUsers) {
   }).slice(0, 2);
   // AI havolani tushirib qoldirgan, boshqa aloqa ham yo'q — matndagi ariza/sayt havolasini olamiz
   if (!data.phones.length && !data.usernames.length && !data.links.length) data.links = F.extractLinks(text).slice(0, 1);
+}
+
+// ---------------------------------------------------------------- yordamchilar
+const STOP = new Set(["kerak", "uchun", "ishga", "bilan", "murojaat", "manzil", "telefon", "maosh", "oylik", "talab", "ish", "vaqti", "nuzhen", "требуется", "работа"]);
+
+/** Matndagi so'zlar to'plami (telefon, havola va qisqa so'zlarsiz). */
+export function tokens(text) {
+  const low = F.cyrToLat(F.norm(text || "")).replace(/https?:\/\/\S+|@\w+|\+?\d[\d\s\-()]{6,}\d/g, " ");
+  return new Set(low.split(/[^\p{L}\p{N}']+/u).filter((w) => w.length >= 3 && !STOP.has(w)));
+}
+
+/** Ikki matn bir e'lonmi: so'zlarning yarmi umumiy yoki qisqasi deyarli to'liq ichida. */
+export function similar(a, b) {
+  if (!a.size || !b.size) return false;
+  let common = 0;
+  for (const w of a) if (b.has(w)) common++;
+  const jaccard = common / (a.size + b.size - common);
+  const overlap = common / Math.min(a.size, b.size);
+  return jaccard >= 0.5 || (overlap >= 0.8 && Math.min(a.size, b.size) >= 12);
+}
+
+/** Kasb kaliti: "Sotuvchi qiz" va "sotuvchi" — bitta. */
+export function profKey(p) {
+  const w = F.cyrToLat(String(p || "").toLowerCase()).replace(/[^a-z'\s]/g, " ").trim().split(/\s+/)[0] || "";
+  return w.length >= 4 ? w : "";
+}
+
+/** E'lon sifati (0–10): to'liq yozilgan e'lon navbatda oldinroq chiqadi. */
+export function qualityScore(d) {
+  if (!d || d.raw_fallback) return 0;
+  let s = 0;
+  if (d.salary_min || d.salary_max || (d.salary_text || "").trim()) s += 3;
+  if ((d.location || "").trim()) s += 1;
+  if ((d.schedule || "").trim()) s += 1;
+  if ((d.requirements || []).length || (typeof d.requirements === "string" && d.requirements.trim())) s += 1;
+  if ((d.benefits || []).length || (typeof d.benefits === "string" && d.benefits.trim())) s += 1;
+  if ((d.employer || "").trim()) s += 1;
+  if ((d.phones || []).length) s += 1;
+  if ((d.profession || d.title || "").trim()) s += 1;
+  return Math.min(10, s);
 }

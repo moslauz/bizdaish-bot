@@ -450,3 +450,42 @@ test("kanal qidiruvdan manbalar avtomatik qo'shiladi va olib tashlanadi", async 
   for (let i = 0; i < 30; i++) await sync();
   assert.equal((await (await app()).db.one("SELECT COUNT(*) AS c FROM sources WHERE auto=1")).c, 4);
 });
+
+test("takror e'lonlar: o'xshash matn va bir xil telefon+kasb; kanal reklamasi raqami hisobga olinmaydi", async () => {
+  const { tokens, similar, profKey, qualityScore } = await import("../src/processor.js");
+  const a = tokens("Do'konga sotuvchi qiz kerak. Maosh 4 mln so'm. Ish vaqti 9:00-18:00. Manzil: Chilonzor 5-kvartal. Tajriba shart emas. Tel: +998 90 123 45 67");
+  const b = tokens("🔥 SROCHNO! Do'konga sotuvchi qiz kerak. Maosh 4 mln so'm. Ish vaqti 9:00-18:00. Manzil: Chilonzor 5-kvartal. Tajriba shart emas. Tel: 90 123 45 67 @boshqa_kanal");
+  const c = tokens("Restoranga oshpaz kerak. Maosh 6 mln so'm. Smenali grafik. Manzil: Yunusobod. Tajriba 2 yil. Tel: +998 90 123 45 67");
+  assert.ok(similar(a, b));
+  assert.ok(!similar(a, c));
+  assert.equal(profKey("Sotuvchi qiz"), profKey("sotuvchi"));
+  assert.ok(profKey("Продавец").startsWith("prodave"));
+  assert.equal(qualityScore({ salary_min: 4e6, location: "Chilonzor", schedule: "9-18", requirements: ["x"], benefits: [], employer: "Do'kon", phones: ["1"], profession: "sotuvchi" }), 9);
+  assert.equal(qualityScore({ profession: "sotuvchi" }), 1);
+
+  const { env, fetchImpl } = makeEnv();
+  const app = await makeApp(env, { fetchImpl });
+  const db = app.db;
+  const ins = (text, prof, phones) => db.run("INSERT INTO posts(source_id, source_msg_id, region, status, raw_text, profession, phones_key, created_at) VALUES(1, abs(random()) % 100000, 'namangan', 'published', ?, ?, ?, ?)",
+    text, prof, phones, Math.floor(Date.now() / 1000));
+  await ins("Do'konga sotuvchi qiz kerak. Maosh 4 mln so'm. Ish vaqti 9:00-18:00. Manzil: Chilonzor 5-kvartal. Tajriba shart emas.", "Sotuvchi", "901234567");
+  const p = app.processor;
+  assert.equal(await p.similarDuplicate(0, "SROCHNO Do'konga sotuvchi qiz kerak. Maosh 4 mln so'm. Ish vaqti 9:00-18:00. Manzil: Chilonzor 5-kvartal. Tajriba shart emas.", ["901234567"]), true);
+  assert.equal(await p.professionDuplicate(0, { profession: "sotuvchi ayol", phones: ["+998 90 123 45 67"] }), true);
+  assert.equal(await p.professionDuplicate(0, { profession: "oshpaz", phones: ["+998 90 123 45 67"] }), false);
+  // kanalning reklama raqami: turli kasblarda uchraydi — bu raqam bo'yicha takror deb hisoblanmaydi
+  await ins("Oshpaz kerak, maosh yaxshi", "Oshpaz", "901234567");
+  await ins("Qorovul kerak, smenali", "Qorovul", "901234567");
+  assert.equal(await p.professionDuplicate(0, { profession: "sotuvchi", phones: ["+998 90 123 45 67"] }), false);
+});
+
+test("kunlik limit kun bo'yi teng taqsimlanadi va to'liq e'lon oldin chiqadi", async () => {
+  const { env, fetchImpl } = makeEnv();
+  const app = await makeApp(env, { fetchImpl });
+  await app.db.set("night_start", "00:00"); await app.db.set("night_end", "07:00");
+  const pace = app.publisher.pace(40);
+  const t = localNow();
+  const left = 24 * 60 - (t.h * 60 + t.mi);
+  assert.equal(pace, Math.floor(left * 60 / 40 * 0.9));
+  assert.equal(app.publisher.pace(0), Infinity);
+});
