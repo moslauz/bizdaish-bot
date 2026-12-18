@@ -94,7 +94,7 @@ export class AI {
     this.db = db;
     this.env = env;
     this.notify = notify;
-    this.fetch = fetchImpl;
+    this.fetch = (...a) => fetchImpl(...a);
     this.providers = null;
   }
 

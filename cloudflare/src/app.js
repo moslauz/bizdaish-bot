@@ -46,7 +46,7 @@ export async function makeApp(env, { fetchImpl = fetch } = {}) {
   const poller = new Poller(db, processor, publisher, notify, fetchImpl);
   const admins = () => adminIds(env, db);
   const jobs = new Jobs(db, bot, notify, publisher, { fetchImpl, admins });
-  return { env, db, bot, notify, ai, processor, publisher, poller, jobs, admins, fetch: fetchImpl };
+  return { env, db, bot, notify, ai, processor, publisher, poller, jobs, admins, fetch: (...a) => fetchImpl(...a) };
 }
 
 /** Webhook o'rnatilganini tekshiradi; kerak bo'lsa qayta o'rnatadi. */

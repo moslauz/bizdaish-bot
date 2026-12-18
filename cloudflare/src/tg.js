@@ -17,7 +17,7 @@ export class TgError extends Error {
 export class Bot {
   constructor(token, fetchImpl = fetch) {
     this.token = token;
-    this.fetch = fetchImpl;
+    this.fetch = (...a) => fetchImpl(...a);
     this.calls = 0; // shu ishga tushishdagi so'rovlar soni (subrequest limiti uchun)
   }
 

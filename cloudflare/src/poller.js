@@ -13,7 +13,7 @@ export class Poller {
     this.processor = processor;
     this.publisher = publisher;
     this.notify = notify;
-    this.fetch = fetchImpl;
+    this.fetch = (...a) => fetchImpl(...a);
     this.requests = 0;
   }
 

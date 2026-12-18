@@ -41,7 +41,7 @@ export class Jobs {
     this.bot = bot;
     this.notify = notify;
     this.publisher = publisher;
-    this.fetch = fetchImpl;
+    this.fetch = (...a) => fetchImpl(...a);
     this.budget = budget;   // bitta ishga tushishdagi tashqi so'rovlar chegarasi
     this.used = 0;
   }
