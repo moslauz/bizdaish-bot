@@ -242,3 +242,35 @@ test("hijriy sana va vaqtni o'qish", () => {
   assert.equal(`${t.d}.${t.mo} ${t.hm}`, "25.12 10:00");
   assert.equal(parseWhen("xato", base), null);
 });
+
+test("oldin admin qilingan kanalni qo'lda qo'shish", async () => {
+  const { env, tg, fetchImpl } = makeEnv();
+  const app = async () => makeApp(env, { fetchImpl });
+  const send = async (u) => handleUpdate(await app(), u);
+  const code = (await app()).db.get("claim_code");
+  await send(msg(ADMIN, "/start " + code));
+  tg.chats = {
+    "@bizdaish_uz": { id: -1005, type: "channel", title: "Bizda ish UZ", username: "bizdaish_uz", botStatus: "administrator" },
+    "@begona_kanal": { id: -1006, type: "channel", title: "Begona", username: "begona_kanal", botStatus: "left" },
+    "-1007": { id: -1007, type: "channel", title: "Yopiq kanal", botStatus: "administrator" },
+  };
+  await send(cbq(ADMIN, "ch"));
+  const screen = tg.calls.filter((c) => c.reply_markup).at(-1);
+  assert.ok(screen.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === "chadd"), "tugma bor");
+  await send(cbq(ADMIN, "chadd"));
+  await send(msg(ADMIN, "@bizdaish_uz\nhttps://t.me/begona_kanal\n@yoq_kanal"));
+  let reply = tg.last("sendMessage").text;
+  assert.match(reply, /Yangi kanal ulandi: <b>Bizda ish UZ/);
+  assert.match(reply, /umumiy kanal/);
+  assert.match(reply, /Begona: bot bu kanalda admin emas/);
+  assert.match(reply, /yoq_kanal: kanal topilmadi/);
+  let a = await app();
+  assert.equal(a.db.get("general_channel_id"), -1005);
+  assert.equal(await a.db.one("SELECT 1 AS x FROM fsm WHERE user_id=?", ADMIN), null, "holat tozalandi");
+  // yopiq kanal — forward orqali
+  await send(cbq(ADMIN, "chadd"));
+  await send(msg(ADMIN, "post", { forward_origin: { type: "channel", chat: { id: -1007, type: "channel", title: "Yopiq kanal" } } }));
+  assert.match(tg.last("sendMessage").text, /Yangi kanal ulandi: <b>Yopiq kanal/);
+  a = await app();
+  assert.deepEqual((await a.db.all("SELECT chat_id FROM channels ORDER BY chat_id")).map((r) => r.chat_id), [-1007, -1005]);
+});

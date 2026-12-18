@@ -248,7 +248,44 @@ on("ch", async (ctx) => {
     return [[`${st} ${c.chat_id === general ? "🌐 " : ""}${String(c.title || "").slice(0, 35)}`, `cv:${c.chat_id}`]];
   });
   await ctx.show("📢 <b>Mening kanallarim</b>\n\nYangi kanal qo'shish uchun botni kanalga admin qiling "
-    + "(post joylash, tahrirlash, o'chirish huquqlari bilan) — kanal shu yerda o'zi paydo bo'ladi.", kb([...rows, back()]));
+    + "(post joylash, tahrirlash, o'chirish huquqlari bilan) — kanal shu yerda o'zi paydo bo'ladi.\n\n"
+    + "Bot oldinroq admin qilingan bo'lsa-yu, kanal bu yerda ko'rinmasa — «➕ Mavjud kanalni qo'shish»ni bosing.",
+  kb([...rows, [["➕ Mavjud kanalni qo'shish", "chadd"]], back()]));
+});
+
+on("chadd", (ctx) => ctx.ask("ch_add",
+  "➕ Kanalni qo'shish uchun quyidagilardan birini yuboring:\n"
+  + "• kanal <b>@username</b>i yoki havolasi (bir nechtasini har birini yangi qatorda yuborsa bo'ladi);\n"
+  + "• yopiq kanal bo'lsa — o'sha kanaldan istalgan postni shu yerga <b>forward</b> qiling.\n\n"
+  + "Bot kanalda admin ekanini o'zi tekshiradi."));
+
+onInput("ch_add", async (ctx, data, msg) => {
+  const ids = [];
+  const fwd = msg.forward_origin?.type === "channel" ? msg.forward_origin.chat : msg.forward_from_chat;
+  if (fwd?.id) ids.push(fwd.id);
+  else {
+    for (const part of String(msg.text || "").split(/[\s,]+/).filter(Boolean).slice(0, 20)) {
+      if (/^-100\d{5,}$/.test(part)) { ids.push(Number(part)); continue; }
+      const ref = parseRef(part);
+      if (ref?.username) ids.push("@" + ref.username);
+    }
+  }
+  if (!ids.length) return ctx.reply("Kanal topilmadi. @username, t.me havola yuboring yoki kanaldan postni forward qiling.");
+  const me = await ctx.bot.call("getMe");
+  const lines = [];
+  for (const id of ids) {
+    let chat;
+    try { chat = await ctx.bot.call("getChat", { chat_id: id }); } catch (e) {
+      lines.push(`❌ ${esc(String(id))}: kanal topilmadi yoki bot unda yo'q`); continue;
+    }
+    if (chat.type !== "channel") { lines.push(`❌ ${esc(chat.title || String(id))}: bu kanal emas`); continue; }
+    let member;
+    try { member = await ctx.bot.call("getChatMember", { chat_id: chat.id, user_id: me.id }); } catch { member = null; }
+    if (member?.status !== "administrator") { lines.push(`❌ ${esc(chat.title)}: bot bu kanalda admin emas`); continue; }
+    lines.push(await registerChannel(ctx.app, chat, member));
+  }
+  await ctx.clearState();
+  await ctx.reply(lines.join("\n\n"), kb([[["📢 Mening kanallarim", "ch"]], [["🔀 Yo'naltirish", "rt"]]]));
 });
 
 async function channelView(ctx, [chatId]) {
@@ -330,23 +367,29 @@ onInput("ch_number", async (ctx, data, msg) => {
 });
 
 // ======================================================================= bot kanalga qo'shilganda
+/** Kanalni ro'yxatga oladi (yoki yangilaydi), admin uchun matn qaytaradi. */
+export async function registerChannel(app, chat, m) {
+  const username = (chat.username || "").toLowerCase() || null;
+  const exists = await app.db.one("SELECT chat_id FROM channels WHERE chat_id=?", chat.id);
+  if (exists) await app.db.run("UPDATE channels SET title=?, username=?, bot_ok=1 WHERE chat_id=?", chat.title, username, chat.id);
+  else await app.db.run("INSERT INTO channels(chat_id, username, title, added_at) VALUES(?,?,?,?)", chat.id, username, chat.title, now());
+  const ok = m.can_post_messages !== false && m.can_edit_messages !== false;
+  const first = !(await app.db.one("SELECT COUNT(*) AS c FROM channels WHERE chat_id<>?", chat.id)).c;
+  let hint = "🔀 Yo'naltirish bo'limida viloyatga ulang yoki «Mening kanallarim»da umumiy kanal qilib belgilang.";
+  if (first && !app.db.get("general_channel_id")) {
+    await app.db.set("general_channel_id", chat.id);
+    hint = "🌐 Bu birinchi kanal bo'lgani uchun <b>umumiy kanal</b> qilib belgilandi (o'zgartirish mumkin).";
+  }
+  return `📢 ${exists ? "Kanal yangilandi" : "Yangi kanal ulandi"}: <b>${esc(chat.title)}</b>`
+    + `${ok ? "" : "\n⚠️ Botga «xabar joylash» va «tahrirlash» huquqlarini bering!"}\n${hint}`;
+}
+
 export async function onMyChatMember(app, upd) {
   const chat = upd.chat;
   if (chat.type !== "channel") return;
   const m = upd.new_chat_member;
-  const username = (chat.username || "").toLowerCase() || null;
   if (m.status === "administrator") {
-    const exists = await app.db.one("SELECT chat_id FROM channels WHERE chat_id=?", chat.id);
-    if (exists) await app.db.run("UPDATE channels SET title=?, username=?, bot_ok=1 WHERE chat_id=?", chat.title, username, chat.id);
-    else await app.db.run("INSERT INTO channels(chat_id, username, title, added_at) VALUES(?,?,?,?)", chat.id, username, chat.title, now());
-    const ok = m.can_post_messages !== false && m.can_edit_messages !== false;
-    const first = !(await app.db.one("SELECT COUNT(*) AS c FROM channels WHERE chat_id<>?", chat.id)).c;
-    let hint = "🔀 Yo'naltirish bo'limida viloyatga ulang yoki «Mening kanallarim»da umumiy kanal qilib belgilang.";
-    if (first && !app.db.get("general_channel_id")) {
-      await app.db.set("general_channel_id", chat.id);
-      hint = "🌐 Bu birinchi kanal bo'lgani uchun <b>umumiy kanal</b> qilib belgilandi (o'zgartirish mumkin).";
-    }
-    await app.notify(`📢 Yangi kanal ulandi: <b>${esc(chat.title)}</b>${ok ? "" : "\n⚠️ Botga «xabar joylash» va «tahrirlash» huquqlarini bering!"}\n${hint}`);
+    await app.notify(await registerChannel(app, chat, m));
   } else if (["left", "kicked", "member", "restricted"].includes(m.status)) {
     await app.db.run("UPDATE channels SET bot_ok=0 WHERE chat_id=?", chat.id);
     await app.notify(`⚠️ Bot «${esc(chat.title)}» kanalida adminlikdan chiqarildi! Postlar u yerga chiqmaydi.`);

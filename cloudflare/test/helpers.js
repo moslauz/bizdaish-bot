@@ -78,6 +78,14 @@ export class FakeTelegram {
       case "sendMessage": case "sendPhoto": case "copyMessage":
         return { ok: true, result: { message_id: this.nextId++, chat: { id: body.chat_id } } };
       case "getChatMemberCount": return { ok: true, result: this.members };
+      case "getChat": {
+        const c = (this.chats || {})[String(body.chat_id).toLowerCase()];
+        return c ? { ok: true, result: c } : { ok: false, error_code: 400, description: "Bad Request: chat not found" };
+      }
+      case "getChatMember": {
+        const c = Object.values(this.chats || {}).find((x) => x.id === body.chat_id);
+        return { ok: true, result: { status: c?.botStatus || "left", can_post_messages: true, can_edit_messages: true } };
+      }
       case "getFile": return { ok: true, result: { file_path: "photos/x.jpg" } };
       default: return { ok: true, result: true };
     }
