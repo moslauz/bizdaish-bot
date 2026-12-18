@@ -180,6 +180,7 @@ test("to'liq oqim", async () => {
   assert.equal(a.db.get("usd_rate"), 12850.5);
   await a.db.set("report_time", "00:00");
   await a.db.set("job_times", {});
+  await a.db.set("job_report", null); // kechqurun ishga tushirilganda hisobot oldinroq yuborilgan bo'lishi mumkin
   tg.clear();
   await run(20);
   assert.ok(tg.byMethod("sendMessage").some((m) => /Kunlik hisobot/.test(m.text)));
@@ -406,7 +407,7 @@ test("kanal qidiruvdan manbalar avtomatik qo'shiladi va olib tashlanadi", async 
   await a.db.set("kq_key", "kalit");
   const { kqSync } = await import("../src/kqsync.js");
   const sync = async () => { const x = await app(); return kqSync(x.jobs); };
-  await a.db.run("INSERT INTO sources(username, region, added_at) VALUES('qolda_nam', 'namangan', 0)");
+  await a.db.run("INSERT INTO sources(username, region, added_at) VALUES('qolda_nam', 'namangan', strftime('%s','now'))");
   const ch = (u, region, ppd = 10) => ({ username: u, title: u.toUpperCase(), region, ppd });
   reply = {
     channels: [ch("nam_a", "namangan", 30), ch("nam_b", "namangan", 20), ch("nam_c", "namangan", 15), ch("nam_d", "namangan", 12),
@@ -414,7 +415,7 @@ test("kanal qidiruvdan manbalar avtomatik qo'shiladi va olib tashlanadi", async 
     rad: [],
   };
   let r = await sync();
-  assert.deepEqual(r, { added: 6, removed: 0 }); // Namangan: 1 qo'lda + 4 avtomatik = 5
+  assert.deepEqual(r, { added: 6, warned: 0 }); // Namangan: 1 qo'lda + 4 avtomatik = 5
   a = await app();
   const names = (await a.db.all("SELECT username FROM sources WHERE auto=1 ORDER BY username")).map((x) => x.username);
   assert.deepEqual(names, ["butun_a", "nam_a", "nam_b", "nam_c", "nam_d", "sam_a"]);
@@ -432,23 +433,37 @@ test("kanal qidiruvdan manbalar avtomatik qo'shiladi va olib tashlanadi", async 
   assert.equal(r.added, 0);
   assert.ok(seen[1].includes("qolda_nam") && seen[1].includes("nam_a"));
 
-  // kanal egasi rad etdi — darhol; faolligi tushgan — 24 soatdan keyin olib tashlanadi; qo'lda qo'shilgan tegilmaydi
-  reply = { channels: reply.channels.filter((c) => c.username !== "nam_b" && c.username !== "nam_a"), rad: ["nam_b", "qolda_nam"] };
+  // umumiy qoida: hech narsa o'chirilmaydi — rad etgan va faolligi tushgan haqida faqat ogohlantirish
+  reply = { channels: reply.channels.filter((c) => c.username !== "nam_b" && c.username !== "nam_a"), rad: ["nam_b"], agreed: [] };
   r = await sync();
-  assert.deepEqual(r, { added: 1, removed: 1 }); // nam_b ketdi, o'rniga nam_e
-  for (let i = 0; i < 22; i++) await sync();
-  assert.ok(await (await app()).db.one("SELECT 1 AS x FROM sources WHERE username='nam_a'"));
-  r = await sync();
-  assert.equal(r.removed, 1);
+  assert.deepEqual(r, { added: 1, warned: 1 }); // nam_a/nam_b endi hisobga kirmaydi → nam_e qo'shildi; nam_b haqida ogohlantirish
   a = await app();
-  assert.equal(await a.db.one("SELECT 1 AS x FROM sources WHERE username='nam_a'"), null);
-  assert.ok(await a.db.one("SELECT 1 AS x FROM sources WHERE username='qolda_nam'"));
-  assert.match(tg.last("sendMessage").text, /faolligi tushib ketdi/);
+  assert.ok(await a.db.one("SELECT 1 AS x FROM sources WHERE username='nam_b'"));
+  assert.ok(await a.db.one("SELECT 1 AS x FROM sources WHERE username='nam_a'"));
+  const warnMsg = tg.last("sendMessage");
+  assert.match(warnMsg.text, /@nam_b .*rad etgan/);
+  assert.ok(warnMsg.reply_markup.inline_keyboard.flat().some((b) => b.text === "❌ @nam_b"));
+  r = await sync();
+  assert.equal(r.warned, 0); // bir xil ogohlantirish qayta yuborilmaydi
+  // 7 kundan beri post yo'q — ogohlantirish, o'chirilmaydi
+  await a.db.run("UPDATE sources SET added_at=?, last_post_at=NULL WHERE username='nam_c'", Math.floor(Date.now() / 1000) - 8 * 86400);
+  r = await sync();
+  assert.equal(r.warned, 1);
+  assert.match(tg.last("sendMessage").text, /@nam_c .*7 kundan beri/);
+  // kelishilgan kanal — chegaradan tashqari va avval «❌» qilingan bo'lsa ham qo'shiladi
+  reply = { ...reply, agreed: [{ username: "sam_a", title: "SAM A", region: "samarqand", ppd: 1 }, { username: "kel_noma", region: "noma", ppd: 0 }] };
+  r = await sync();
+  assert.equal(r.added, 2);
+  a = await app();
+  assert.equal((await a.db.one("SELECT region FROM sources WHERE username='kel_noma'")).region, "butun");
+  assert.ok(await a.db.one("SELECT 1 AS x FROM sources WHERE username='sam_a'"));
+  assert.match(tg.last("sendMessage").text, /🤝 SAM A/);
 
   // bo'sh ro'yxat kelsa hech narsa o'chirilmaydi
   reply = { channels: [], rad: [] };
-  for (let i = 0; i < 30; i++) await sync();
-  assert.equal((await (await app()).db.one("SELECT COUNT(*) AS c FROM sources WHERE auto=1")).c, 4);
+  const before = (await (await app()).db.one("SELECT COUNT(*) AS c FROM sources")).c;
+  for (let i = 0; i < 5; i++) await sync();
+  assert.equal((await (await app()).db.one("SELECT COUNT(*) AS c FROM sources")).c, before);
 });
 
 test("takror e'lonlar: o'xshash matn va bir xil telefon+kasb; kanal reklamasi raqami hisobga olinmaydi", async () => {

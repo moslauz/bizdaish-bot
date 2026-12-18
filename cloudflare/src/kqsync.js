@@ -1,13 +1,23 @@
 // Kanal qidiruv botidan manbalarni avtomatik olish (har soatda).
-// Har viloyatda eng faol kanallar manba qilinadi (jami `kq_per_region` tagacha),
-// "rad etdi" belgilangani darhol, faolligini yo'qotgani 24 soatdan keyin olib tashlanadi.
+// Umumiy qoida: bot HECH QACHON manbani o'zi o'chirmaydi — faqat qo'shadi va ogohlantiradi; o'chirishni admin hal qiladi.
+// - har viloyatda faol manbalar `kq_per_region` tagacha to'ldiriladi (faolligi tushgan avtomatik manbalar hisobga kirmaydi);
+// - "Kelishildi" kanallar chegarasiz, albatta qo'shiladi;
+// - "Rad etdi" va 7 kundan beri post chiqarmayotgan manbalar haqida adminga «❌» tugmasi bilan xabar beriladi.
 import { now } from "./db.js";
 import { esc } from "./formatter.js";
 import { SOURCE_GROUPS, rname } from "./regions.js";
 import { kb } from "./tg.js";
 
 const VALID = new Set(SOURCE_GROUPS.map((r) => r.slug));
-const MISS_LIMIT = 24; // shuncha soat ketma-ket yaroqsiz bo'lsa olib tashlanadi
+const SILENT_DAYS = 7;
+
+/** Bir xil ogohlantirish `cooldown` soniyada bir martadan ko'p yuborilmasin. */
+async function oncePer(db, key, cooldown) {
+  const row = await db.one("SELECT ts FROM notify_log WHERE key=?", key);
+  if (row && now() - row.ts < cooldown) return false;
+  await db.run("INSERT INTO notify_log(key, ts) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET ts=excluded.ts", key, now());
+  return true;
+}
 
 export async function kqSync({ db, bot, admins, kq }) {
   if (!kq || db.get("kq_auto") === false) return { skipped: true };
@@ -20,59 +30,74 @@ export async function kqSync({ db, bot, admins, kq }) {
   });
   if (!res.ok) throw new Error(`kanal qidiruv: HTTP ${res.status}`);
   const data = await res.json();
-  const channels = (data.channels || []).filter((c) => c && /^\w{4,32}$/.test(c.username) && VALID.has(c.region));
+  const ok = (c) => c && /^\w{4,32}$/.test(c.username);
+  const channels = (data.channels || []).filter((c) => ok(c) && VALID.has(c.region));
+  const agreed = (data.agreed || []).filter(ok).map((c) => ({ ...c, region: VALID.has(c.region) ? c.region : "butun", agreed: true }));
   const rad = new Set((data.rad || []).map((u) => String(u).toLowerCase()));
   const eligible = new Set(channels.map((c) => c.username.toLowerCase()));
   const byName = new Map(all.map((s) => [s.username.toLowerCase(), s]));
   const skip = new Set((await db.all("SELECT username FROM source_skip")).map((r) => r.username.toLowerCase()));
 
-  // olib tashlash (faqat avtomatik qo'shilganlar)
-  const removed = [];
-  const stmts = [];
-  for (const s of all.filter((x) => x.auto)) {
-    const u = s.username.toLowerCase();
-    if (rad.has(u)) { removed.push([s, "kanal egasi rad etdi"]); stmts.push(["DELETE FROM sources WHERE id=?", s.id]); continue; }
-    if (eligible.has(u)) { if (s.kq_miss) stmts.push(["UPDATE sources SET kq_miss=0 WHERE id=?", s.id]); continue; }
-    if (!channels.length) continue; // ro'yxat bo'sh keldi — hech narsani o'chirmaymiz
-    if ((s.kq_miss || 0) + 1 >= MISS_LIMIT) { removed.push([s, "faolligi tushib ketdi"]); stmts.push(["DELETE FROM sources WHERE id=?", s.id]); }
-    else stmts.push(["UPDATE sources SET kq_miss=kq_miss+1 WHERE id=?", s.id]);
-  }
-  await db.batch(stmts);
-  const gone = new Set(removed.map(([s]) => s.id));
-
-  // qo'shish: har viloyatda faol manbalar soni `per` tagacha
+  // qo'shish: kelishilganlar — albatta; qolganlari — viloyatda faol manbalar `per` tagacha
   const per = Number(db.get("kq_per_region")) || 5;
   const count = {};
-  for (const s of all) if (s.active && !gone.has(s.id)) count[s.region] = (count[s.region] || 0) + 1;
+  for (const s of all) {
+    const counts = s.active && (!s.auto || eligible.has(s.username.toLowerCase()));
+    if (counts) count[s.region] = (count[s.region] || 0) + 1;
+  }
   const added = [];
-  for (const c of channels) {
-    const u = c.username.toLowerCase();
-    if (byName.has(u) || skip.has(u) || rad.has(u) || (count[c.region] || 0) >= per) continue;
+  const add = async (c) => {
     const r = await db.run("INSERT INTO sources(username, title, region, last_id, next_poll_at, added_at, auto) VALUES(?,?,?,?,?,?,1)",
       c.username, c.title || null, c.region, null, now() + 60, now());
     count[c.region] = (count[c.region] || 0) + 1;
     added.push({ ...c, id: r.lastId });
-    byName.set(u, true);
+    byName.set(c.username.toLowerCase(), true);
+  };
+  for (const c of agreed) {
+    const u = c.username.toLowerCase();
+    if (byName.has(u)) continue;
+    if (skip.has(u)) await db.run("DELETE FROM source_skip WHERE username=?", u); // kelishuv admin rad etganidan keyin tuzilgan
+    await add(c);
   }
-  await db.set("kq_last", { at: now(), added: added.length, removed: removed.length, eligible: channels.length });
-  await report(bot, admins(), added, removed);
-  return { added: added.length, removed: removed.length };
+  for (const c of channels) {
+    const u = c.username.toLowerCase();
+    if (byName.has(u) || skip.has(u) || rad.has(u) || (count[c.region] || 0) >= per) continue;
+    await add(c);
+  }
+
+  // ogohlantirishlar (o'chirilmaydi)
+  const warn = [];
+  for (const s of all) {
+    const u = s.username.toLowerCase();
+    if (rad.has(u) && await oncePer(db, `kqrad:${s.id}`, 30 * 86400)) warn.push([s, "kanal admini hamkorlikni rad etgan (jadvalda «Rad etdi»)"]);
+    const lastSeen = s.last_post_at || s.added_at || 0;
+    if (s.active && now() - lastSeen > SILENT_DAYS * 86400 && await oncePer(db, `silent:${s.id}`, SILENT_DAYS * 86400)) {
+      warn.push([s, `${SILENT_DAYS} kundan beri yangi post yo'q`]);
+    }
+  }
+  await db.set("kq_last", { at: now(), added: added.length, warned: warn.length, eligible: channels.length, agreed: agreed.length });
+  await report(bot, admins(), added, warn);
+  return { added: added.length, warned: warn.length };
 }
 
-async function report(bot, ids, added, removed) {
-  if (!added.length && !removed.length) return;
+async function report(bot, ids, added, warn) {
+  if (!added.length && !warn.length) return;
   const msgs = [];
   for (let i = 0; i < added.length; i += 20) {
     const part = added.slice(i, i + 20);
     const head = i === 0 ? [`🤖 <b>Kanal qidiruvdan yangi manbalar: ${added.length} ta</b>`, ""] : [];
-    const lines = part.map((c) => `• ${esc(c.title || c.username)} (@${c.username}) — ${rname(c.region)}, kuniga ~${Math.round(c.ppd || 0)} post`);
-    const tail = i + 20 >= added.length ? ["", "Keraksizini «❌» bilan olib tashlang — u qayta qo'shilmaydi."] : [];
+    const lines = part.map((c) => `• ${c.agreed ? "🤝 " : ""}${esc(c.title || c.username)} (@${c.username}) — ${rname(c.region)}${c.ppd ? `, kuniga ~${Math.round(c.ppd)} post` : ""}`);
+    const tail = i + 20 >= added.length ? ["", "🤝 — kelishilgan kanal.", "Keraksizini «❌» bilan olib tashlang — u qayta qo'shilmaydi."] : [];
     const buttons = [];
     for (let j = 0; j < part.length; j += 2) buttons.push(part.slice(j, j + 2).map((c) => [`❌ @${c.username}`, `kqx:${c.id}`]));
     msgs.push([[...head, ...lines, ...tail].join("\n"), kb(buttons)]);
   }
-  if (removed.length) {
-    msgs.push([["➖ <b>Avtomatik manbalardan olib tashlandi:</b>", ...removed.map(([s, why]) => `• @${s.username} (${rname(s.region)}) — ${why}`)].join("\n"), undefined]);
+  for (let i = 0; i < warn.length; i += 20) {
+    const part = warn.slice(i, i + 20);
+    const lines = part.map(([s, why]) => `• @${s.username} (${rname(s.region)}) — ${why}`);
+    const buttons = [];
+    for (let j = 0; j < part.length; j += 2) buttons.push(part.slice(j, j + 2).map(([s]) => [`❌ @${s.username}`, `kqx:${s.id}`]));
+    msgs.push([["⚠️ <b>Manbalar bo'yicha ogohlantirish</b>", "", ...lines, "", "Bot hech bir manbani o'zi o'chirmaydi. Olib tashlash kerak bo'lsa — «❌»."].join("\n"), kb(buttons)]);
   }
   for (const id of ids) {
     for (const [text, markup] of msgs) {

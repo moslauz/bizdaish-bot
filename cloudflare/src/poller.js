@@ -22,14 +22,29 @@ export class Poller {
     return fetchChannel(username, { ...opts, fetchImpl: this.fetch });
   }
 
-  nextPoll() {
+  /** Manbalar ko'payganda oraliq o'zi uzayadi: har daqiqada `poll_batch` ta tekshiriladi. */
+  async adjustInterval() {
     const base = Number(this.db.get("poll_interval_sec")) || 120;
+    const batch = Number(this.db.get("poll_batch")) || 8;
+    const n = (await this.db.one("SELECT COUNT(*) AS c FROM sources WHERE active=1")).c;
+    const need = Math.ceil((n / batch) * 60 * 1.15);
+    this.interval = Math.max(base, need);
+    if (need > 900) {
+      await this.notify(`ℹ️ Manbalar soni ${n} ta — bepul tarifda har biri ~${Math.round(need / 60)} daqiqada bir tekshiriladi. `
+        + "Postlar biroz kechroq kelishi mumkin; faol bo'lmagan manbalarni olib tashlash yoki to'xtatish tezlashtiradi.", "poll_capacity", 7 * 86400);
+    }
+    return this.interval;
+  }
+
+  nextPoll() {
+    const base = this.interval || Number(this.db.get("poll_interval_sec")) || 120;
     return now() + base + Math.floor(Math.random() * Math.max(10, base / 4));
   }
 
   /** Navbati kelgan manbalardan yangi postlarni oladi. */
   async pollDue(limit) {
     if (now() < (this.db.get("tme_backoff_until") || 0)) return 0;
+    await this.adjustInterval();
     const rows = await this.db.all(
       "SELECT * FROM sources WHERE active=1 AND next_poll_at<=? ORDER BY next_poll_at LIMIT ?", now(), limit);
     let got = 0;
