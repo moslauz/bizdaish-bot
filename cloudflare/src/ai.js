@@ -358,7 +358,8 @@ export class AI {
     if (status === 404) throw new ProviderError(`Model yoki manzil topilmadi (404): ${raw.slice(0, 150)}`, 3600, true);
     if (status === 429) {
       const daily = /per.?day|daily|\bRPD\b|\bTPD\b|free-models-per-day/i.test(raw);
-      throw new ProviderError(daily ? "kunlik limit tugadi (429)" : "limit tugadi (429)", daily ? Math.min(untilUtcMidnight(), 6 * 3600) : 600);
+      const why = raw.replace(/\s+/g, " ").slice(0, 160);
+      throw new ProviderError((daily ? "kunlik limit tugadi (429)" : "limit tugadi (429)") + (why ? `: ${why}` : ""), daily ? Math.min(untilUtcMidnight(), 6 * 3600) : 600);
     }
     if (status === 413 || (status === 400 && /too large|context length|maximum context|tokens? limit/i.test(raw))) {
       throw new ProviderError(`so'rov bu xizmat uchun juda katta (${status})`);
