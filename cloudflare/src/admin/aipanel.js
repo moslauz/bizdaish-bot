@@ -10,8 +10,12 @@ export const PRESETS = {
   claude: ["claude", "Claude", "", KINDS.claude.model, "platform.claude.com → API Keys → Create Key (pullik, Visa/Mastercard kerak)"],
   openrouter: ["openai", "OpenRouter", "https://openrouter.ai/api/v1", "", "openrouter.ai/keys → Create Key (bepul modellar nomi «:free» bilan tugaydi)"],
   workers_ai: ["workers_ai", "Cloudflare AI", "", KINDS.workers_ai.model, ""],
+  xai: ["openai", "xAI (Grok)", "https://api.x.ai/v1", "", "console.x.ai → API Keys (pullik: hisobda kredit bo'lishi kerak)"],
   openai: ["openai", "OpenAI-mos", "", "", "xizmat saytidagi API Keys bo'limidan"],
 };
+// kalit boshlanishiga qarab xizmatni aniqlash (Groq va Grok kabi nomlar chalkashmasin)
+const KEY_PREFIX = [["gsk_", "groq"], ["xai-", "xai"], ["AIza", "gemini"], ["sk-or-", "openrouter"], ["sk-ant-", "claude"]];
+export const presetOfKey = (key) => (KEY_PREFIX.find(([p]) => key.startsWith(p)) || [])[1] || null;
 const KEY_WARNING = "🔐 Kalitni faqat shu botga yuboring — boshqa hech kimga, hech qaysi chatga bermang. Bot xabaringizni o'qigach darhol o'chirib tashlaydi.";
 
 function ago(ts) {
@@ -159,7 +163,8 @@ on("aia", (ctx) => ctx.show("➕ <b>Qaysi AI xizmatini qo'shamiz?</b>\n\n"
 kb([
   [["Groq", "aia:groq"], ["Gemini", "aia:gemini"]],
   [["Claude", "aia:claude"], ["Cloudflare AI", "aia:workers_ai"]],
-  [["OpenRouter", "aia:openrouter"], ["Boshqa (OpenAI-mos)", "aia:openai"]],
+  [["OpenRouter", "aia:openrouter"], ["xAI (Grok)", "aia:xai"]],
+  [["Boshqa (OpenAI-mos)", "aia:openai"]],
   back("ai"),
 ])));
 
@@ -188,6 +193,13 @@ onInput("ai_add_url", async (ctx, data, msg) => {
 onInput("ai_add_key", async (ctx, data, msg) => {
   const key = await takeKey(ctx, msg);
   if (!key) return;
+  const real = presetOfKey(key);
+  if (real && PRESETS[real][1] !== data.name) {
+    const [kind, name, base_url, model] = PRESETS[real];
+    data = { ...data, kind, name, base_url, model };
+    await ctx.updateState({ kind, name, base_url, model });
+    await ctx.reply(`ℹ️ Bu <b>${esc(name)}</b> kaliti ekan — ${esc(name)} sifatida qo'shiladi.`);
+  }
   await ctx.updateState({ action: "ai_add_model", api_key: key });
   const hint = data.model ? `Tavsiya: <code>${esc(data.model)}</code> — uni tanlash uchun <code>+</code> yuboring.` : "Model nomini xizmat saytidan oling.";
   await ctx.reply(`🧠 Model nomini yuboring.\n${hint}\n\n<i>Bekor qilish: /cancel</i>`);

@@ -504,3 +504,22 @@ test("kunlik limit kun bo'yi teng taqsimlanadi va to'liq e'lon oldin chiqadi", a
   assert.equal(pace, Math.floor(left * 60 / 40 * 0.9));
   assert.equal(app.publisher.pace(0), Infinity);
 });
+
+test("AI qo'shish: kalit boshqa xizmatniki bo'lsa (Groq o'rniga xAI) — to'g'ri xizmatga o'tadi", async () => {
+  const { presetOfKey } = await import("../src/admin/aipanel.js");
+  assert.equal(presetOfKey("xai-" + "a".repeat(80)), "xai");
+  assert.equal(presetOfKey("gsk_" + "a".repeat(52)), "groq");
+  assert.equal(presetOfKey("AIza" + "a".repeat(35)), "gemini");
+  assert.equal(presetOfKey("abc"), null);
+  const { env, tg, fetchImpl } = makeEnv();
+  const app = async () => makeApp(env, { fetchImpl });
+  let a = await app();
+  await a.db.set("admin_id", ADMIN);
+  await handleUpdate(await app(), cbq(ADMIN, "aia:groq"));
+  await handleUpdate(await app(), msg(ADMIN, "xai-" + "b".repeat(80)));
+  assert.ok(tg.byMethod("sendMessage").some((m) => /xAI \(Grok\)<\/b> kaliti ekan/.test(m.text)));
+  const st = await (await app()).db.one("SELECT data FROM fsm WHERE user_id=?", ADMIN);
+  const d = JSON.parse(st.data);
+  assert.equal(d.base_url, "https://api.x.ai/v1");
+  assert.equal(d.action, "ai_add_model");
+});
