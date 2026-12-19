@@ -66,8 +66,8 @@ export class FakeTelegram {
   byMethod(m) { return this.calls.filter((c) => c.method === m); }
   last(m) { const a = this.byMethod(m); return a[a.length - 1]; }
   clear() { this.calls = []; }
-  handle(method, body) {
-    this.calls.push({ method, ...body });
+  handle(method, body, token = "") {
+    this.calls.push({ method, token, ...body });
     if (this.failNext && this.failNext.method === method) {
       const f = this.failNext; this.failNext = null;
       return { ok: false, error_code: f.code, description: f.description, parameters: f.retry_after ? { retry_after: f.retry_after } : undefined };
@@ -83,6 +83,7 @@ export class FakeTelegram {
         return c ? { ok: true, result: c } : { ok: false, error_code: 400, description: "Bad Request: chat not found" };
       }
       case "getChatMember": {
+        if (this.memberOf && body.user_id !== 1) return { ok: true, result: { status: this.memberOf[body.chat_id]?.has(body.user_id) ? "member" : "left" } };
         const c = Object.values(this.chats || {}).find((x) => x.id === body.chat_id);
         return { ok: true, result: { status: c?.botStatus || "left", can_post_messages: true, can_edit_messages: true } };
       }
@@ -139,7 +140,7 @@ export function makeEnv() {
     if (url.hostname === "api.telegram.org") {
       if (url.pathname.startsWith("/file/")) return new Response(new Uint8Array([255, 216, 255, 224, 1, 2, 3]));
       const method = url.pathname.split("/").pop();
-      return Response.json(tg.handle(method, init.body ? JSON.parse(init.body) : {}));
+      return Response.json(tg.handle(method, init.body ? JSON.parse(init.body) : {}, url.pathname.split("/")[1].slice(3)));
     }
     if (url.hostname === "cbu.uz") return Response.json([{ Rate: "12850.50" }]);
     return new Response("not found", { status: 404 });

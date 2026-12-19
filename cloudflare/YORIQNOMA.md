@@ -30,6 +30,18 @@ Qolganini botning **🧭 Sozlash ro'yxati** bo'limi qadamma-qadam ko'rsatadi:
 - surat va imzo;
 - tugmalar.
 
+## 👤 Ish izlovchilar boti
+
+Alohida ochiq bot: ish izlovchi viloyati va kasbini tanlaydi, mos vakansiya chiqishi bilan xabar oladi (yoki kuniga bir marta to'plam), istalgan so'z bo'yicha qidiradi.
+
+- **Ulash:** @BotFather → /newbot → tokenni admin panelda «👤 Ish izlovchilar boti» → «🔑 Tokenni kiritish» orqali yuboring (xabar o'chiriladi). Webhook, buyruqlar va tavsifni bot o'zi sozlaydi.
+- **Majburiy obuna:** foydalanuvchi tanlagan viloyat kanaliga (kanali bo'lmasa — umumiy kanalga) obuna bo'lishi kerak. Obunani asosiy bot tekshiradi, yangi botni kanalga admin qilish shart emas.
+- **Qidiruv** barcha manba kanallardagi, filtr va halollik tekshiruvidan o'tgan vakansiyalardan (oxirgi 7 kun). Kanalimizda chiqqan e'lon kanalga olib boradi, faqat manbada bo'lgani botning o'zida ko'rsatiladi. Lotin/kirill farqi yo'q.
+- **Yopilgan vakansiya:** foydalanuvchiga yuborilgan xabar «yopildi» deb tahrirlanadi.
+- **Shikoyat:** har xabar ostida «⚠️ Shikoyat». 1- va 3-shikoyatda admin tugmalar bilan xabar oladi (kanallardan olib tashlash / raqamni qora ro'yxatga / hammasi joyida). Bot o'zi hech narsani o'chirmaydi.
+- **Rezyume** ixtiyoriy, hech qayerda e'lon qilinmaydi — faqat mos vakansiyalarni tanlash uchun.
+- **Kanallarda kunlik dayjest** (standart 20:00): bugun joylangan eng yuqori maoshli 10 ta vakansiya, bot havolasi bilan. Kanalda bugun 3 tadan kam post bo'lsa chiqmaydi.
+
 ## Bepul limitlar haqida
 
 | Narsa | Bepul limit | Bizga yetadimi |

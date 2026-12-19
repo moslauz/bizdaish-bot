@@ -8,6 +8,8 @@ import { rname } from "./regions.js";
 import { TgError, kb } from "./tg.js";
 import { fetchChannel } from "./tme.js";
 import { kqSync } from "./kqsync.js";
+import { channelDigest } from "./seekers.js";
+import { searchText } from "./stext.js";
 
 export const HOLIDAYS = {
   ramazon_boshi: ["Ramazon oyining boshlanishi", 9, 1],
@@ -84,6 +86,8 @@ export class Jobs {
       ["purge", 12 * 3600, () => this.purge()],
       ["kq", 3600, () => kqSync(this)],
       ["learn", 3 * 3600, () => this.learner?.maintain()],
+      ["digest", 300, () => this.channelDigests()],
+      ["stext", 120, () => this.backfillSearch()],
     ];
     for (const [name, every, fn] of steps) {
       if (this.left < 5) break;
@@ -387,9 +391,52 @@ export class Jobs {
       }).join("\n");
     }
     // o'z kanallarimiz obunachilari
+    const sk = await this.seekerStats(since, today);
+    if (sk) text += "\n\n" + sk;
     const subs = await this.ownSubs();
     if (subs.lines.length) text += "\n\n📈 <b>Kanallarimiz obunachilari</b> (kecha / 7 kunda):\n" + subs.lines.join("\n");
     await this.notify(text);
+  }
+
+  /** Ish izlovchilar boti: kechagi raqamlar (bot ulangan bo'lsa). */
+  async seekerStats(since, until) {
+    if (!this.db.get("seeker_token")) return "";
+    const s = await this.db.one(`SELECT COUNT(*) AS n, SUM(joined_at>=? AND joined_at<?) AS new, SUM(active=1 AND blocked=0) AS act, SUM(resume IS NOT NULL) AS rz FROM seekers`, since, until);
+    const sent = await this.db.one("SELECT COUNT(*) AS c FROM seek_match WHERE sent=1 AND sent_at>=? AND sent_at<?", since, until);
+    const cmp = await this.db.one("SELECT COUNT(DISTINCT post_id) AS c FROM complaints WHERE at>=? AND at<? AND resolved=0", since, until);
+    const top = await this.db.all("SELECT q FROM seek_queries WHERE last_at>=? ORDER BY n DESC LIMIT 5", since);
+    return [`👤 <b>Ish izlovchilar boti</b> (@${esc(this.db.get("seeker_username") || "?")})`,
+      `Foydalanuvchilar: <b>${s?.n || 0}</b> (kecha +${s?.new || 0}) · faol: ${s?.act || 0} · rezyume: ${s?.rz || 0}`,
+      `Yuborilgan vakansiyalar: ${sent?.c || 0}${cmp?.c ? ` · ⚠️ ko'rilmagan shikoyatlar: ${cmp.c}` : ""}`,
+      top.length ? `Ko'p qidirilgan: ${top.map((r) => esc(r.q)).join(", ")}` : ""].filter(Boolean).join("\n");
+  }
+
+  /** Kanallarda kunlik dayjest: bugungi eng yaxshi (maoshi yuqori) vakansiyalar ro'yxati. */
+  async channelDigests() {
+    if (this.db.get("channel_digest") === false || !pastTime(this.db.get("channel_digest_time") || "20:00")) return;
+    if (this.publisher.pauseReason()) return;
+    const today = localNow().date;
+    const done = this.db.get("channel_digest_done") || {};
+    for (const ch of await this.db.all("SELECT * FROM channels WHERE active=1 AND bot_ok=1")) {
+      if (done[ch.chat_id] === today || this.left < 3) continue;
+      done[ch.chat_id] = today;
+      await this.db.set("channel_digest_done", done);
+      const text = await channelDigest(this.db, ch, Number(this.db.get("usd_rate")) || 12800);
+      if (!text) continue;
+      const bot = this.db.get("seeker_username");
+      try {
+        await this.bot.send(ch.chat_id, text, bot ? { reply_markup: kb([[["🔔 Mos ish haqida xabar olish", `https://t.me/${bot}?start=d`]]]) } : {});
+      } catch (e) { console.warn("dayjest", ch.chat_id, e.message); }
+    }
+  }
+
+  /** Eski postlar uchun qidiruv matni (bir martalik, oxirgi 7 kun). */
+  async backfillSearch() {
+    const rows = await this.db.all(`SELECT id, raw_text, data_json FROM posts WHERE stext IS NULL AND data_json IS NOT NULL
+      AND status IN ('queued','published','unrouted','expired','closed') AND created_at>=? LIMIT 150`, now() - 8 * 86400);
+    if (!rows.length) return 0;
+    await this.db.batch(rows.map((r) => ["UPDATE posts SET stext=? WHERE id=?", searchText(r, JSON.parse(r.data_json)), r.id]));
+    return rows.length;
   }
 
   /** O'z kanallarimiz obunachilari: kuniga bir marta yoziladi (60 kun saqlanadi), o'zgarish satrlari qaytadi. */
@@ -450,6 +497,9 @@ export class Jobs {
       ["DELETE FROM events WHERE ts<?", now() - 365 * 86400],
       ["DELETE FROM notify_log WHERE ts<?", now() - 7 * 86400],
       ["DELETE FROM fsm WHERE updated_at<?", now() - 86400],
+      ["DELETE FROM seek_fsm WHERE at<?", now() - 3 * 86400],
+      ["DELETE FROM seek_match WHERE at<?", now() - 14 * 86400],
+      ["DELETE FROM complaints WHERE at<?", now() - 60 * 86400],
       // o'rganish misollari: oxirgi 20 000 tasi saqlanadi
       ["DELETE FROM ml_examples WHERE created_at < (SELECT MIN(created_at) FROM (SELECT created_at FROM ml_examples ORDER BY created_at DESC LIMIT 20000))"],
     ]);

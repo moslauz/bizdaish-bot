@@ -7,9 +7,11 @@ import { Poller } from "./poller.js";
 import { Processor } from "./processor.js";
 import { Learner } from "./learn.js";
 import { Publisher } from "./publisher.js";
+import { Seekers } from "./seekers.js";
+import { ensureSeekerWebhook } from "./seekersetup.js";
 import { Bot } from "./tg.js";
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 export const ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member"];
 
 export async function sha256hex(s) {
@@ -105,6 +107,12 @@ export async function step(app, n) {
   await run("webhook", async () => (await ensureWebhook(app))?.ok ?? null);
   await run("published", () => app.publisher.tick(6));
   const { db } = app;
+  if (out.phase !== 2 && db.get("seeker_token")) {
+    await run("seekers", async () => {
+      if (out.phase === 0) await ensureSeekerWebhook(app);
+      return new Seekers(app).tick(10);
+    });
+  }
   if (out.phase === 0) {
     await run("polled", () => app.poller.pollDue(Number(db.get("poll_batch")) || 8));
   } else if (out.phase === 1) {

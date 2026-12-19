@@ -143,6 +143,19 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS fsm (user_id INTEGER PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL)`,
   // Bildirishnomalar takrorlanmasligi uchun
   `CREATE TABLE IF NOT EXISTS notify_log (key TEXT PRIMARY KEY, ts INTEGER NOT NULL)`,
+  // Ish izlovchilar boti
+  `CREATE TABLE IF NOT EXISTS seekers (user_id INTEGER PRIMARY KEY, first_name TEXT, username TEXT, regions TEXT NOT NULL DEFAULT '',
+    keywords TEXT NOT NULL DEFAULT '', min_salary INTEGER, mode TEXT NOT NULL DEFAULT 'instant', active INTEGER NOT NULL DEFAULT 1,
+    blocked INTEGER NOT NULL DEFAULT 0, sub_ok_at INTEGER, sub_warned_at INTEGER, digest_day TEXT, last_query TEXT, resume TEXT,
+    joined_at INTEGER NOT NULL, last_seen INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS seek_match (user_id INTEGER NOT NULL, post_id INTEGER NOT NULL, at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
+    sent_at INTEGER, msg_id INTEGER, via_link INTEGER NOT NULL DEFAULT 0, closed_done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, post_id))`,
+  `CREATE INDEX IF NOT EXISTS seek_match_sent ON seek_match(sent, at)`,
+  `CREATE INDEX IF NOT EXISTS seek_match_post ON seek_match(post_id)`,
+  `CREATE TABLE IF NOT EXISTS seek_fsm (user_id INTEGER PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS seek_queries (q TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0, last_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS complaints (post_id INTEGER NOT NULL, user_id INTEGER NOT NULL, at INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (post_id, user_id))`,
 ];
 
 export class DB {
@@ -176,7 +189,8 @@ export class DB {
     for (const sql of ["ALTER TABLE posts ADD COLUMN raw_html TEXT", "ALTER TABLE sources ADD COLUMN auto INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE sources ADD COLUMN kq_miss INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE ai_providers ADD COLUMN max_batch INTEGER NOT NULL DEFAULT 0",
-      "CREATE TABLE IF NOT EXISTS source_skip (username TEXT PRIMARY KEY, added_at INTEGER NOT NULL)"]) {
+      "CREATE TABLE IF NOT EXISTS source_skip (username TEXT PRIMARY KEY, added_at INTEGER NOT NULL)",
+      "ALTER TABLE posts ADD COLUMN stext TEXT"]) {
       try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
     }
     const cnt = await this.one("SELECT COUNT(*) AS c FROM wordlists");

@@ -3,6 +3,9 @@ import { ensureWebhook, makeApp, webhookSecret } from "./app.js";
 import { handleUpdate } from "./admin/router.js";
 import { SAMPLE_VACANCY } from "./ai.js";
 import { fetchChannel } from "./tme.js";
+import { removePosts } from "./remove.js";
+import { handleSeekerUpdate } from "./seekerbot.js";
+import { seekerSecret } from "./seekersetup.js";
 export { Scheduler } from "./scheduler.js";
 
 /** Sozlashdan oldin tekshiruv: t.me o'qish va AI tahlili (natija D1 ga yoziladi). */
@@ -58,23 +61,6 @@ async function rerender(app, ids) {
   return out;
 }
 
-/** Xarom yoki noto'g'ri chiqqan postni kanallardan o'chiradi va rad etilgan deb belgilaydi. */
-async function removePosts(app, ids, reason = "admin: xarom") {
-  const out = [];
-  for (const id of ids.slice(0, 20)) {
-    const pubs = await app.db.all("SELECT * FROM publications WHERE post_id=?", Number(id));
-    let ok = 0;
-    for (const p of pubs) {
-      try { await app.bot.call("deleteMessage", { chat_id: p.channel_id, message_id: p.message_id }); ok++; } catch (e) { out.push([id, p.channel_id, e.message]); }
-    }
-    await app.db.run("DELETE FROM publications WHERE post_id=?", Number(id));
-    await app.db.run("DELETE FROM queue WHERE post_id=?", Number(id)).catch(() => {});
-    await app.db.run("UPDATE posts SET status='rejected', reject_reason=? WHERE id=?", reason, Number(id));
-    out.push([id, ok]);
-  }
-  return out;
-}
-
 const sched = (env) => env.SCHED.get(env.SCHED.idFromName("main"));
 
 export default {
@@ -93,6 +79,15 @@ export default {
         console.error("update", e);
       }
       ctx.waitUntil(sched(env).fetch("https://do/kick").catch(() => {}));
+      return new Response("ok");
+    }
+    if (url.pathname === "/seeker" && req.method === "POST") {
+      const app = await makeApp(env);
+      const token = app.db.get("seeker_token");
+      if (!token || req.headers.get("X-Telegram-Bot-Api-Secret-Token") !== (await seekerSecret(token))) return new Response("forbidden", { status: 403 });
+      let update;
+      try { update = await req.json(); } catch { return new Response("bad", { status: 400 }); }
+      try { await handleSeekerUpdate(app, update); } catch (e) { console.error("seeker", e); }
       return new Response("ok");
     }
     if (url.pathname === "/") return new Response("Bizda ish bot ishlayapti ✅", { headers: { "content-type": "text/plain; charset=utf-8" } });

@@ -3,6 +3,7 @@ import * as F from "./filters.js";
 import { AIError } from "./ai.js";
 import { LABEL_TEXT, labelOf } from "./learn.js";
 import { now } from "./db.js";
+import { searchText } from "./stext.js";
 import { stripSourceMentions } from "./formatter.js";
 import { cleanOriginal, textToTg, usernamesIn } from "./original.js";
 import { REGIONS, REGION_BY_SLUG, detectRegions } from "./regions.js";
@@ -373,8 +374,8 @@ export class Processor {
     }
     channels = [...new Set(channels)];
     const status = channels.length ? "queued" : "unrouted";
-    const stmts = [["UPDATE posts SET status=?, region=?, data_json=?, profession=? WHERE id=?",
-      status, effective, JSON.stringify(data), data.profession || "", post.id]];
+    const stmts = [["UPDATE posts SET status=?, region=?, data_json=?, profession=?, stext=? WHERE id=?",
+      status, effective, JSON.stringify(data), data.profession || "", searchText({ raw_text: text || post.raw_text }, data), post.id]];
     const score = qualityScore(data);
     for (const ch of channels) stmts.push(["INSERT OR IGNORE INTO queue(post_id, channel_id, priority, created_at) VALUES(?,?,?,?)", post.id, ch, score, now()]);
     stmts.push(["INSERT INTO events(ts, kind, region, source_id) VALUES(?,?,?,?)", now(), channels.length ? "queued" : "unrouted", effective, post.source_id]);
