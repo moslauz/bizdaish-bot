@@ -59,6 +59,7 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS tg_users (username TEXT PRIMARY KEY, kind TEXT NOT NULL, checked_at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS posts_phones ON posts(phones_key, created_at)`,
   `CREATE INDEX IF NOT EXISTS posts_status ON posts(status, created_at)`,
+  `CREATE INDEX IF NOT EXISTS posts_source ON posts(source_id, created_at)`,
   `CREATE TABLE IF NOT EXISTS ml_examples (
     post_id INTEGER PRIMARY KEY,
     label TEXT NOT NULL,
@@ -90,6 +91,7 @@ export const SCHEMA = [
     views INTEGER)`,
   `CREATE INDEX IF NOT EXISTS pub_post ON publications(post_id)`,
   `CREATE INDEX IF NOT EXISTS pub_time ON publications(published_at)`,
+  `CREATE INDEX IF NOT EXISTS pub_channel ON publications(channel_id, published_at)`,
   `CREATE TABLE IF NOT EXISTS ads (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT,
