@@ -654,3 +654,54 @@ test("javobi qisqa xizmatda paket bo'laklarga bo'linadi", async () => {
   assert.equal(ai.batches, 2);
   assert.equal(ai.calls, 3);
 });
+
+test("paketni o'qiy olmagan xizmatda paket o'zi kichrayadi va bo'laklab qayta so'raladi", async () => {
+  const { env, ai, fetchImpl } = makeEnv();
+  const app = await makeApp(env, { fetchImpl });
+  await app.ai.load();
+  const run0 = ai.run.bind(ai);
+  ai.run = async (model, input) => {
+    const n = [...input.messages[1].content.matchAll(/<post id=/g)].length;
+    if (n > 2) { ai.calls++; return { choices: [{ message: { content: '{"results":":[{"}' }, finish_reason: "stop" }] }; }
+    return run0(model, input);
+  };
+  const items = [1, 2, 3, 4, 5].map((i) => ({ text: `Sotuvchi ${i} kerak. Tel: +998 90 00${i} 11 22`, regionName: "Namangan" }));
+  const res = await app.ai.analyzeMany(items);
+  assert.equal(res.length, 5);
+  assert.ok(res.every((r) => r && r.is_vacancy));
+  assert.equal((await app.db.one("SELECT max_batch FROM ai_providers ORDER BY priority LIMIT 1")).max_batch, 2);
+});
+
+test("kuzatuvchi: kunduzi post kelmasa, ish ketma-ket xato bersa xabar; ertalabki hisobot", async () => {
+  const { env, tg, fetchImpl } = makeEnv();
+  const app = await makeApp(env, { fetchImpl });
+  const db = app.db;
+  await db.set("admin_id", ADMIN);
+  for (let i = 1; i <= 6; i++) await db.run("INSERT INTO sources(username, title, region, active, last_ok_at, added_at) VALUES(?,?,?,1,?,?)", "manba_" + i, "Manba " + i, "namangan", Math.floor(Date.now() / 1000) - 60, 0);
+  const realNow = Date.now;
+  const at = (h) => { const d = new Date(realNow()); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), h - 5, 0); };
+  Date.now = () => at(14);
+  try {
+    const { Jobs } = await import("../src/jobs.js");
+    const notes = [];
+    const jobs = new Jobs(db, app.bot, async (t) => notes.push(t), app.publisher, { fetchImpl });
+    await jobs.health();
+    assert.ok(notes.some((t) => /3 soatdan beri birorta yangi post kelmadi/.test(t)));
+    // ichki ish 3 marta xato
+    jobs.usdRate = async () => { throw new Error("sinov xatosi"); };
+    for (let i = 0; i < 3; i++) { await db.set("job_times", {}); await jobs.run(); }
+    assert.ok(notes.some((t) => /«usd» 3 marta ketma-ket xato/.test(t)));
+    // ertalabki hisobot (kechagi kun)
+    Date.now = () => at(8) + 60000;
+    await db.set("job_report", null);
+    tg.clear();
+    await db.run("INSERT INTO channels(chat_id, username, title, active, added_at) VALUES(-1009, 'bizda_ish_test', 'Bizda ish test', 1, 0)");
+    tg.members = 42;
+    await jobs.dailyReport();
+    const text = notes[notes.length - 1];
+    assert.match(text, /Kunlik hisobot — kecha/);
+    assert.match(text, /48 soatdan beri post chiqarmagan manbalar \(6\)/);
+    assert.match(text, /AI xizmat/);
+    assert.match(text, /Kanallarimiz obunachilari[\s\S]*Bizda ish test: <b>42<\/b>/);
+  } finally { Date.now = realNow; }
+});

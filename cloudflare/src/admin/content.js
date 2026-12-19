@@ -212,7 +212,10 @@ on("sts", async (ctx) => {
 on("stu", async (ctx) => {
   await ctx.answer("Hisoblanmoqda…");
   const chans = await ctx.db.all("SELECT chat_id, title FROM channels WHERE active=1 LIMIT 30");
-  const weekAgo = (ctx.db.get("subs_history") || {}).week_ago || {};
+  // har kuni yoziladigan tarixdan 7 kun oldingi qiymat (ertalabki hisobot to'playdi)
+  const hist = ctx.db.get("own_subs") || {};
+  const days = Object.keys(hist).sort();
+  const weekAgo = hist[days[Math.max(0, days.length - 8)]] || (ctx.db.get("subs_history") || {}).week_ago || {};
   const lines = ["👥 <b>Obunachilar</b>", ""];
   let total = 0;
   for (const c of chans) {

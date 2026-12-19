@@ -403,9 +403,21 @@ export class AI {
       const raw = await this.callProvider(p, batchContent(part), null, BATCH_SCHEMA, maxTokens);
       if (raw == null) return null;
       try { return splitBatch(raw, part.length); } catch (e) {
-        throw new ProviderError(`paket javobini o'qib bo'lmadi: ${String(e.message).slice(0, 120)}`);
+        if (part.length < 2) throw new ProviderError(`paket javobini o'qib bo'lmadi: ${String(e.message).slice(0, 120)}`);
+        // xizmat bu hajmdagi paketni uddalay olmadi: paket o'zi kichraytiriladi (eslab qolinadi) va bo'laklab qayta so'raladi
+        const half = Math.max(1, Math.floor(part.length / 2));
+        p.max_batch = half;
+        await this.db.run("UPDATE ai_providers SET max_batch=? WHERE id=?", half, p.id);
+        const out = [];
+        for (let i = 0; i < part.length; i += half) {
+          const sub = part.slice(i, i + half);
+          const r = sub.length === 1 ? [await single(p, sub[0])] : await one(p, sub);
+          out.push(...(r || new Array(sub.length).fill(undefined)));
+        }
+        return out;
       }
     };
+    const single = (p, it) => this.callProvider(p, `Source channel region: ${it.regionName}\n\n<post>\n${it.text}\n</post>`, null, POST_SCHEMA, 2000);
     return this.run(async (p) => {
       // ba'zi xizmatlarda javob uzunligi kichik — paket bo'laklarga bo'linadi
       const size = p.max_batch > 0 ? p.max_batch : items.length;
@@ -413,7 +425,7 @@ export class AI {
       const out = [];
       for (let i = 0; i < items.length; i += size) {
         const part = items.slice(i, i + size);
-        const r = part.length === 1 ? [await this.callProvider(p, `Source channel region: ${part[0].regionName}\n\n<post>\n${part[0].text}\n</post>`, null, POST_SCHEMA, 2000)] : await one(p, part);
+        const r = part.length === 1 ? [await single(p, part[0])] : await one(p, part);
         out.push(...(r || new Array(part.length).fill(undefined)));
       }
       return out;

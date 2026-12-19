@@ -19,6 +19,14 @@ async function oncePer(db, key, cooldown) {
   return true;
 }
 
+/** O'z kanallarimiz va oxirgi obunachilar soni — kanal qidiruv botida «O'sish» varag'i va sinov buyurtmalar uchun. */
+async function ownChannels(db) {
+  const hist = db.get("own_subs") || {};
+  const last = hist[Object.keys(hist).sort().pop()] || {};
+  return (await db.all("SELECT chat_id, username, title FROM channels WHERE active=1"))
+    .map((c) => ({ username: c.username || null, title: c.title || "", subs: last[c.chat_id] ?? null }));
+}
+
 export async function kqSync({ db, bot, admins, kq }) {
   if (!kq || db.get("kq_auto") === false) return { skipped: true };
   const key = db.get("kq_key");
@@ -26,7 +34,7 @@ export async function kqSync({ db, bot, admins, kq }) {
   const all = await db.all("SELECT * FROM sources");
   const res = await kq.fetch("https://kanalqidiruv/api/sources", {
     method: "POST", headers: { "Content-Type": "application/json", "X-Key": key },
-    body: JSON.stringify({ sources: all.map((s) => s.username) }),
+    body: JSON.stringify({ sources: all.map((s) => s.username), own: await ownChannels(db) }),
   });
   if (!res.ok) throw new Error(`kanal qidiruv: HTTP ${res.status}`);
   const data = await res.json();

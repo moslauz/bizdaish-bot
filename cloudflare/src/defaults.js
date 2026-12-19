@@ -53,7 +53,7 @@ export const DEFAULT_SETTINGS = {
   "holiday_image_file_id": null,
   "search_post_weekday": 0,
   "search_post_time": "08:00",
-  "report_time": "23:30",
+  "report_time": "08:00",
   "backup_time": "03:00",
   "emergency_requested_at": null,
   "emergency_active": false,

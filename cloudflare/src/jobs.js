@@ -88,10 +88,17 @@ export class Jobs {
     for (const [name, every, fn] of steps) {
       if (this.left < 5) break;
       if (!(await this.due(name, every))) continue;
+      const errs = this.db.get("job_errors") || {};
       try {
         await fn();
+        if (errs[name]) { delete errs[name]; await this.db.set("job_errors", errs); }
       } catch (e) {
         console.error("ish bajarilmadi", name, e);
+        // kuzatuvchi: bir ish ketma-ket 3 marta xato bersa — adminga xabar
+        const c = errs[name] || { n: 0 };
+        errs[name] = { n: c.n + 1, msg: String(e.message || e).slice(0, 200), at: now() };
+        await this.db.set("job_errors", errs);
+        if (errs[name].n === 3) await this.notify(`🚨 <b>Ichki ish to'xtab qoldi:</b> «${name}» 3 marta ketma-ket xato berdi.\n${esc(errs[name].msg)}`, `job_${name}`, 6 * 3600);
       }
     }
   }
@@ -316,11 +323,11 @@ export class Jobs {
   }
 
   // ------------------------------------------------------------------ hisobot
-  async statsText(since, title) {
+  async statsText(since, title, until = now() + 1) {
     const e = {};
-    for (const r of await this.db.all("SELECT kind, COUNT(*) AS c FROM events WHERE ts>=? GROUP BY kind", since)) e[r.kind] = r.c;
-    const reasons = await this.db.all("SELECT reason, COUNT(*) AS c FROM events WHERE ts>=? AND kind='rejected' GROUP BY reason ORDER BY c DESC", since);
-    const byRegion = await this.db.all("SELECT region, COUNT(*) AS c FROM events WHERE ts>=? AND kind='published' GROUP BY region ORDER BY c DESC", since);
+    for (const r of await this.db.all("SELECT kind, COUNT(*) AS c FROM events WHERE ts>=? AND ts<? GROUP BY kind", since, until)) e[r.kind] = r.c;
+    const reasons = await this.db.all("SELECT reason, COUNT(*) AS c FROM events WHERE ts>=? AND ts<? AND kind='rejected' GROUP BY reason ORDER BY c DESC", since, until);
+    const byRegion = await this.db.all("SELECT region, COUNT(*) AS c FROM events WHERE ts>=? AND ts<? AND kind='published' GROUP BY region ORDER BY c DESC", since, until);
     const queue = await this.db.one("SELECT COUNT(*) AS c FROM queue");
     const unrouted = await this.db.one("SELECT COUNT(*) AS c FROM posts WHERE status='unrouted'");
     const lines = [
@@ -345,35 +352,75 @@ export class Jobs {
     return lines.join("\n");
   }
 
+  /** Ertalabki hisobot (report_time, standart 08:00): kechagi kun bo'yicha. */
   async dailyReport() {
     if (!(await this.dueDaily("report", this.db.get("report_time")))) return;
     await this.doneDaily("report");
-    const t = localNow();
-    let text = await this.statsText(localDayStart(), `Kunlik hisobot — ${fmtDate(t.date)}`);
-    const days = Number(this.db.get("silent_source_days"));
+    const today = localDayStart();
+    const since = today - 86400;
+    const yday = localNow(since).date;
+    let text = await this.statsText(since, `Kunlik hisobot — kecha, ${fmtDate(yday)}`, today);
+    // eng faol manbalar
+    const top = await this.db.all(`SELECT s.username, s.title, COUNT(*) AS c FROM events e JOIN sources s ON s.id=e.source_id
+      WHERE e.ts>=? AND e.ts<? AND e.kind='received' GROUP BY s.id ORDER BY c DESC LIMIT 5`, since, today);
+    if (top.length) text += "\n\n🏆 <b>Eng faol manbalar:</b>\n" + top.map((s) => `• ${esc(s.title || "@" + s.username)}: ${s.c} ta post`).join("\n");
+    // 48 soatdan beri jim manbalar (faqat ogohlantirish — bot hech qaysi manbani o'chirmaydi)
     const silent = await this.db.all(
-      "SELECT title, username, region FROM sources WHERE active=1 AND COALESCE(last_post_at, added_at) < ?", now() - days * 86400);
+      "SELECT title, username, region FROM sources WHERE active=1 AND COALESCE(last_post_at, added_at) < ?", now() - 48 * 3600);
     if (silent.length) {
-      text += `\n\n🔕 <b>${days} kundan beri post chiqarmagan manbalar:</b>\n`
-        + silent.slice(0, 30).map((s) => `• ${s.title || "@" + s.username} (${rname(s.region)})`).join("\n");
+      text += `\n\n🔕 <b>48 soatdan beri post chiqarmagan manbalar (${silent.length}):</b>\n`
+        + silent.slice(0, 20).map((s) => `• ${esc(s.title || "@" + s.username)} (${rname(s.region)})`).join("\n")
+        + (silent.length > 20 ? `\n… va yana ${silent.length - 20} ta` : "");
     }
     const broken = await this.db.all("SELECT username, error FROM sources WHERE active=1 AND error IS NOT NULL LIMIT 20");
     if (broken.length) {
-      text += "\n\n⚠️ <b>O'qilmayotgan manbalar:</b>\n" + broken.map((s) => `• @${s.username}: ${s.error}`).join("\n");
+      text += "\n\n⚠️ <b>O'qilmayotgan manbalar:</b>\n" + broken.map((s) => `• @${s.username}: ${esc(s.error)}`).join("\n");
     }
-    const ai = await this.db.one("SELECT COUNT(*) AS c FROM ai_providers WHERE active=1");
-    if (!ai.c) text += "\n\n🤖 Faol AI xizmati yo'q — postlar oddiy shablon bilan chiqmoqda.";
+    // AI xizmatlari holati
+    const ais = await this.db.all("SELECT name, active, skip_until, last_ok_at, last_error, last_error_at FROM ai_providers ORDER BY priority, id");
+    if (!ais.some((p) => p.active)) text += "\n\n🤖 Faol AI xizmati yo'q — postlar oddiy shablon bilan chiqmoqda.";
+    else {
+      text += "\n\n🤖 <b>AI xizmatlari:</b>\n" + ais.filter((p) => p.active).map((p) => {
+        const okRecent = p.last_ok_at && now() - p.last_ok_at < 86400;
+        const errRecent = p.last_error_at && now() - p.last_error_at < 86400 && (!p.last_ok_at || p.last_error_at > p.last_ok_at);
+        return `• ${esc(p.name)}: ${errRecent ? "⚠️ " + esc(String(p.last_error || "").slice(0, 80)) : okRecent ? "✅ ishlayapti" : "— kecha ishlatilmadi"}`;
+      }).join("\n");
+    }
+    // o'z kanallarimiz obunachilari
+    const subs = await this.ownSubs();
+    if (subs.lines.length) text += "\n\n📈 <b>Kanallarimiz obunachilari</b> (kecha / 7 kunda):\n" + subs.lines.join("\n");
     await this.notify(text);
-    // haftalik obunachilar soni (o'sishni ko'rsatish uchun)
-    const hist = this.db.get("subs_history") || {};
-    if (t.wd === 0 || !hist.week_ago) {
-      const counts = {};
-      for (const ch of await this.db.all("SELECT chat_id FROM channels WHERE active=1")) {
+  }
+
+  /** O'z kanallarimiz obunachilari: kuniga bir marta yoziladi (60 kun saqlanadi), o'zgarish satrlari qaytadi. */
+  async ownSubs() {
+    const day = localNow().date;
+    const hist = this.db.get("own_subs") || {};
+    const counts = hist[day] || {};
+    const missing = (await this.db.all("SELECT chat_id FROM channels WHERE active=1")).filter((c) => counts[c.chat_id] == null);
+    if (!hist[day] || missing.length) {
+      for (const ch of missing) {
         if (this.left < 2) break;
         try { counts[ch.chat_id] = await this.bot.call("getChatMemberCount", { chat_id: ch.chat_id }); } catch { /* o'tkazib yuboramiz */ }
       }
-      await this.db.set("subs_history", { week_ago: counts, at: now() });
+      hist[day] = counts;
+      const keep = Object.keys(hist).sort().slice(-60);
+      for (const k of Object.keys(hist)) if (!keep.includes(k)) delete hist[k];
+      await this.db.set("own_subs", hist);
     }
+    const days = Object.keys(hist).sort();
+    const at = (back) => hist[days[days.length - 1 - back]] || null;
+    const cur = hist[day], prev = at(1), week = at(Math.min(7, days.length - 1));
+    const lines = [];
+    const sign = (n) => (n > 0 ? `+${n}` : String(n));
+    for (const ch of await this.db.all("SELECT chat_id, title, username FROM channels WHERE active=1 ORDER BY title")) {
+      const n = cur?.[ch.chat_id];
+      if (n == null) continue;
+      const d1 = prev?.[ch.chat_id] != null && prev !== cur ? sign(n - prev[ch.chat_id]) : "—";
+      const d7 = week?.[ch.chat_id] != null && week !== cur ? sign(n - week[ch.chat_id]) : "—";
+      lines.push(`• ${esc(ch.title || "@" + ch.username)}: <b>${n}</b> (${d1} / ${d7})`);
+    }
+    return { lines, today: cur || {} };
   }
 
   // ------------------------------------------------------------------ navbatni tozalash
@@ -436,6 +483,31 @@ export class Jobs {
     const s = await this.db.one("SELECT COUNT(*) AS total, SUM(error IS NOT NULL) AS bad FROM sources WHERE active=1");
     if (s.total >= 3 && s.bad === s.total) {
       await this.notify("🚨 Birorta manba o'qilmayapti! t.me bilan muammo bo'lishi mumkin.", "tme_all", 6 * 3600);
+    }
+    // kuzatuvchi: kunduzi 3 soat birorta post kelmasa (manbalar bor-u, o'qish to'xtagan bo'lishi mumkin)
+    const lt = localNow();
+    const active = s.total || 0;
+    if (active >= 5 && lt.h >= 10 && lt.h < 22) {
+      const last = await this.db.one("SELECT MAX(ts) AS t FROM events WHERE kind='received'");
+      const lastOk = await this.db.one("SELECT MAX(last_ok_at) AS t FROM sources WHERE active=1");
+      if (!last.t || now() - last.t > 3 * 3600) {
+        const why = !lastOk.t || now() - lastOk.t > 1800 ? "manbalar o'qilmayapti (t.me bilan aloqa yoki cheklov)" : "manbalar o'qilyapti, lekin yangi post yo'q";
+        await this.notify(`🚨 <b>3 soatdan beri birorta yangi post kelmadi.</b>\nSabab: ${why}.\nManbalar: ${active} ta faol.`, "no_posts", 3 * 3600);
+      }
+    }
+    // navbatda post bor, lekin 2 soatdan beri hech narsa chiqmayapti
+    const q = await this.db.one("SELECT COUNT(*) AS c, MIN(p.created_at) AS oldest FROM queue q JOIN posts p ON p.id=q.post_id");
+    if (q.c > 0 && q.oldest < now() - 2 * 3600 && lt.h >= 9 && lt.h < 22) {
+      const pub = await this.db.one("SELECT MAX(ts) AS t FROM events WHERE kind='published'");
+      if (!pub.t || now() - pub.t > 2 * 3600) {
+        await this.notify(`🚨 <b>Navbatda ${q.c} ta post bor, lekin 2 soatdan beri hech narsa joylanmadi.</b>\nBot kanallarda admin ekanini va jadval/oraliq sozlamalarini tekshiring.`, "no_publish", 3 * 3600);
+      }
+    }
+    // AI'lar ketma-ket ishlamayapti
+    const streak = Number(this.db.get("ai_fail_streak") || 0);
+    if (streak >= 10) {
+      const errs = (await this.db.all("SELECT name, last_error FROM ai_providers WHERE active=1")).map((p) => `• ${esc(p.name)}: ${esc(String(p.last_error || "—").slice(0, 100))}`).join("\n");
+      await this.notify(`🚨 <b>AI xizmatlari ketma-ket ${streak} marta ishlamadi</b> — postlar kutib turibdi.\n${errs}\n\n🤖 AI bo'limida yangi bepul xizmat qo'shing.`, "ai_down", 3 * 3600);
     }
     const stuck = await this.db.one("SELECT COUNT(*) AS c FROM posts WHERE status='new' AND created_at<?", now() - 3600);
     if (stuck.c > 50) {
