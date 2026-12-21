@@ -61,12 +61,24 @@ test("qidiruv so'rovi va matn: lotin/kirill, viloyat ajratiladi, maosh yozuvlari
   assert.equal(parseMoney("abc"), null);
 });
 
-test("ish izlovchilar boti: ulash → ro'yxatdan o'tish → obuna → qidiruv → xabar → yopildi → shikoyat", async () => {
+// tugma bosish: kartochka ustida (jonli xabar) yoki boshqa xabarda (bildirishnoma)
+let cbn = 1;
+async function onCard(db, uid, data) {
+  const s = await db.one("SELECT ui_msg FROM seekers WHERE user_id=?", uid);
+  return { update_id: 90000 + cbn, callback_query: { id: "c" + cbn++, from: { id: uid }, data, message: { message_id: s?.ui_msg ?? 1, chat: { id: uid, type: "private" }, text: "karta" } } };
+}
+const onMsg = (uid, msgId, data, markup) => ({ update_id: 95000 + cbn, callback_query: { id: "m" + cbn++, from: { id: uid }, data,
+  message: { message_id: msgId, chat: { id: uid, type: "private" }, text: "xabar", reply_markup: markup } } });
+const joinUpd = (chat, uid, status, old = "left") => ({ update_id: 99000 + cbn++, chat_member: { chat: { id: chat, type: "channel" }, from: { id: uid },
+  old_chat_member: { status: old, user: { id: uid } }, new_chat_member: { status, user: { id: uid, first_name: "A" } } } });
+const toasts = (tg) => tg.calls.filter((c) => c.method === "answerCallbackQuery" && c.token === SEEK_TOKEN).map((c) => c.text || "");
+
+test("ish izlovchilar boti: kanal tugmasi → obuna o'zi seziladi → lenta, 👍/👎, qidiruv, xabarlar, yopildi, shikoyat", async () => {
   const { tg, app, a } = await setup();
   const admin = async (u) => handleUpdate(await app(), u);
   const user = async (u) => handleSeekerUpdate(await app(), u);
 
-  // ---- admin tokenni kiritadi: xabar o'chiriladi, webhook va buyruqlar o'rnatiladi
+  // ---- admin tokenni kiritadi: xabar o'chiriladi, webhook va faqat /start buyrug'i o'rnatiladi
   await admin(cbq(ADMIN, "sk"));
   assert.match(lastAdmin(tg).text, /Bot hali ulanmagan/);
   await admin(cbq(ADMIN, "skt"));
@@ -75,120 +87,200 @@ test("ish izlovchilar boti: ulash → ro'yxatdan o'tish → obuna → qidiruv �
   await admin(msg(ADMIN, SEEK_TOKEN));
   const wh = tg.calls.filter((c) => c.method === "setWebhook" && c.token === SEEK_TOKEN).at(-1);
   assert.equal(wh.url, "https://bizdaish.example.workers.dev/seeker");
-  assert.ok(tg.calls.some((c) => c.method === "setMyCommands" && c.token === SEEK_TOKEN));
+  assert.deepEqual(tg.calls.filter((c) => c.method === "setMyCommands" && c.token === SEEK_TOKEN).at(-1).commands.map((c) => c.command), ["start"]);
   assert.ok(tg.calls.some((c) => c.method === "deleteMessage"));
-  assert.equal((await app()).db.get("seeker_token"), SEEK_TOKEN);
+  let db = (await app()).db;
+  assert.equal(db.get("seeker_token"), SEEK_TOKEN);
+  await db.set("seeker_username", "ish_bot");
 
-  // vakansiyalar: biri kanalimizda joylangan, biri faqat manbada, biri boshqa kasb, biri rad etilgan (xarom)
-  const pubId = await addPost(a.db, { title: "Sotuvchi", profession: "Sotuvchi" });
+  // kanal postlarida «Menga mos ish» tugmasi botni viloyat bilan ochadi
+  const mk = (await app()).publisher.markup(null, null, "namangan");
+  assert.equal(mk.inline_keyboard.at(-1)[0].url, "https://t.me/ish_bot?start=r_namangan");
+  assert.equal((await app()).publisher.markup(null, null, "butun").inline_keyboard.at(-1)[0].url, "https://t.me/ish_bot?start=c");
+  assert.equal((await app()).publisher.markup(null), undefined, "reklama va boshqa xabarlarda tugma yo'q");
+
+  // vakansiyalar: kanalimizda joylangan, faqat manbada, boshqa kasb, rad etilgan (xarom)
+  const oshpaz = await addPost(a.db, { title: "Oshpaz", profession: "Oshpaz", ago: 1800 });
+  const pubId = await addPost(a.db, { title: "Sotuvchi", profession: "Sotuvchi", ago: 3600 });
   await publish(a.db, pubId, NAMANGAN, 55);
   const srcOnly = await addPost(a.db, { title: "Sotuvchi-kassir", profession: "Sotuvchi", phone: "+998 91 222 33 44", ago: 7200 });
-  await addPost(a.db, { title: "Oshpaz", profession: "Oshpaz" });
   await addPost(a.db, { title: "Sotuvchi (bar)", profession: "Sotuvchi", status: "rejected" });
 
-  // ---- foydalanuvchi: /start → viloyat → obuna talab qilinadi
-  await user(msg(USER, "/start"));
-  assert.match(lastSeek(tg).text, /Qaysi viloyatda/);
-  await user(cbq(USER, "rgok:1"));
-  assert.ok(tg.calls.some((c) => c.method === "answerCallbackQuery" && /Kamida bitta/.test(c.text || "")));
-  await user(cbq(USER, "rgt:namangan"));
-  assert.match(lastSeek(tg).text, /Tanlangan: Namangan/);
-  tg.memberOf = { [NAMANGAN]: new Set() };
-  await user(cbq(USER, "rgok:1"));
-  assert.match(lastSeek(tg).text, /kanalimizga obuna bo'ling/);
-  assert.ok(buttons(lastSeek(tg)).some((b) => b.url === "https://t.me/bizdaish_namangan"));
-  await user(cbq(USER, "chk:1"));
-  assert.ok(tg.calls.some((c) => c.method === "answerCallbackQuery" && /Hali obuna bo'lmagansiz/.test(c.text || "")));
-  tg.memberOf[NAMANGAN].add(USER);
-  await user(cbq(USER, "chk:1"));
-  assert.match(lastSeek(tg).text, /Qaysi kasb/);
-  await user(cbq(USER, "kww"));
-  await user(msg(USER, "sotuvchi"));
-  assert.match(lastSeek(tg).text, /Siz yozgan so'zlar: sotuvc|Qaysi kasb/);
-  await user(cbq(USER, "kwok:1"));
-  assert.match(lastSeek(tg).text, /qanday yuboray/);
-  await user(cbq(USER, "md:instant:1"));
-  assert.match(lastSeek(tg).text, /Tayyor![\s\S]*Namangan[\s\S]*sotuvc/);
-
-  // ---- qidiruv: kanalimizdagi — kanalga havola, faqat manbadagi — botda ochiladi, xarom chiqmaydi
-  await user(msg(USER, "sotuvchi"));
+  // ---- kanal tugmasi orqali: savol yo'q, viloyat o'zi; e'lonlardan oldin obuna so'raladi
+  tg.memberOf = { [NAMANGAN]: new Set(), [GENERAL]: new Set() };
+  await user(msg(USER, "/start r_namangan"));
+  let s = await a.db.one("SELECT * FROM seekers WHERE user_id=?", USER);
+  assert.equal(s.regions, "namangan");
+  assert.equal(s.mode, "auto");
   let m = lastSeek(tg);
-  assert.match(m.text, /1️⃣ 💼 <b>Sotuvchi<\/b>[\s\S]*2️⃣ 💼 <b>Sotuvchi-kassir/);
-  assert.doesNotMatch(m.text, /bar\)/);
-  assert.doesNotMatch(m.text, /Oshpaz/);
-  const bs = buttons(m);
-  assert.ok(bs.some((b) => b.url === "https://t.me/bizdaish_namangan/55"));
-  assert.ok(bs.some((b) => b.callback_data === `v:${srcOnly}`));
-  await user(cbq(USER, `v:${srcOnly}`));
-  m = lastSeek(tg);
-  assert.match(m.text, /Sotuvchi-kassir[\s\S]*\+998 91 222 33 44[\s\S]*firibgarlik/);
-  assert.ok(buttons(m).some((b) => b.callback_data === `sh:${srcOnly}`));
-  // kirillcha yozsa ham topiladi
-  await user(msg(USER, "Сотувчи"));
-  assert.match(lastSeek(tg).text, /Sotuvchi-kassir/);
-  assert.equal((await a.db.one("SELECT n FROM seek_queries WHERE q='sotuvc'")).n, 2);
+  assert.match(m.text, /Bir qadam qoldi[\s\S]*Bizda ish Namangan[\s\S]*o'zi ochiladi/);
+  assert.ok(buttons(m).some((b) => b.url === "https://t.me/bizdaish_namangan"));
+  assert.ok(!m.reply_markup.keyboard, "pastki klaviatura yo'q — faqat xabar ostidagi tugmalar");
+  const gateMsg = s.ui_msg;
+  // «Obuna bo'ldim» — hali obuna bo'lmagan
+  await user(await onCard(a.db, USER, "chk"));
+  assert.match(toasts(tg).at(-1), /Hali obuna bo'lmagansiz/);
 
-  // ---- yangi mos vakansiya → darhol xabar (15 daqiqadan keyin), boshqa kasb — yo'q
-  await a.db.set("seek_cursor", srcOnly + 10);
-  const fresh = await addPost(a.db, { title: "Sotuvchi-konsultant", profession: "Sotuvchi", ago: 20 * 60, phone: "+998 93 777 66 55" });
-  await addPost(a.db, { title: "Haydovchi", profession: "Haydovchi", ago: 20 * 60 });
+  // ---- kanalga qo'shildi: asosiy bot sezadi, shu kartochka o'zi lentaga aylanadi
+  tg.memberOf[NAMANGAN].add(USER);
+  await admin(joinUpd(NAMANGAN, USER, "member"));
+  m = lastSeek(tg);
+  assert.equal(m.method, "editMessageText");
+  assert.equal(m.message_id, gateMsg);
+  assert.match(m.text, /obuna tasdiqlandi[\s\S]*Oshpaz[\s\S]*1 \/ 3 · Namangan/);
+  assert.ok(buttons(m).some((b) => b.callback_data === "n:1") && buttons(m).some((b) => b.callback_data === `x:${oshpaz}`));
+
+  // ---- 👎 oshpaz: bunday e'lonlar chiqmaydi, keyingisi — kanalimizdagi sotuvchi (kanalga olib boradi)
+  await user(await onCard(a.db, USER, `x:${oshpaz}`));
+  m = lastSeek(tg);
+  assert.equal(m.method, "editMessageText");
+  assert.match(m.text, /Sotuvchi[\s\S]*kanalimizda[\s\S]*1 \/ 2/);
+  assert.ok(buttons(m).some((b) => b.url === "https://t.me/bizdaish_namangan/55"));
+  assert.ok(buttons(m).some((b) => /t\.me\/share\/url\?url=https%3A%2F%2Ft\.me%2Fish_bot%3Fstart%3Dv/.test(b.url || "")));
+  assert.match((await a.db.one("SELECT dislikes FROM seekers WHERE user_id=?", USER)).dislikes, /oshp/);
+  // ---- 👍 sotuvchi: qiziqish o'zi aniqlandi; keyingisi — faqat manbadagi e'lon to'liq matn bilan (bot ichida)
+  await user(await onCard(a.db, USER, `l:${pubId}`));
+  assert.match(toasts(tg).at(-1), /Sotuvchi/);
+  m = lastSeek(tg);
+  assert.match(m.text, /Endi «Sotuvchi» bo'yicha[\s\S]*Sotuvchi-kassir[\s\S]*\+998 91 222 33 44[\s\S]*firibgarlik/);
+  assert.equal((await a.db.one("SELECT keywords FROM seekers WHERE user_id=?", USER)).keywords, "sotuvc");
+  await user(await onCard(a.db, USER, "n:0"));
+  assert.match(lastSeek(tg).text, /bizdaish_namangan|kanalimizda/);
+  // lenta qayta ochilsa — oshpaz yo'q
+  await user(await onCard(a.db, USER, "rf"));
+  assert.ok(!/Oshpaz/.test(lastSeek(tg).text));
+
+  // ---- yozib qidirish: xabari o'chiriladi, yangi kartochka chiqadi, eskisi o'chiriladi
+  const before = (await a.db.one("SELECT ui_msg FROM seekers WHERE user_id=?", USER)).ui_msg;
+  tg.clear();
+  await user(msg(USER, "оператор"));
+  assert.match(lastSeek(tg).text, /«оператор» bo'yicha oxirgi 7 kunda vakansiya topilmadi/);
+  assert.ok(buttons(lastSeek(tg)).some((b) => b.callback_data === "qa"));
+  assert.ok(tg.calls.some((c) => c.method === "deleteMessage" && c.message_id === before));
+  await user(msg(USER, "sotuvchi"));
+  m = lastSeek(tg);
+  assert.match(m.text, /«sotuvchi»<\/b> — 2 ta vakansiya[\s\S]*1 \/ 2 · 🔎 sotuvchi · Namangan/);
+  assert.equal(tg.calls.filter((c) => c.method === "deleteMessage" && c.token === SEEK_TOKEN).length >= 3, true);
+  // tezkor kasb tugmalari
+  await user(await onCard(a.db, USER, "s"));
+  assert.match(lastSeek(tg).text, /Nima qidiramiz/);
+  await user(await onCard(a.db, USER, "qp:0"));
+  assert.match(lastSeek(tg).text, /🔎 <b>«Sotuvchi»<\/b>/);
+
+  // ---- yangi mos vakansiya: darhol xabar (👍/👎 va «Boshqa vakansiyalar» bilan)
+  const fresh = await addPost(a.db, { title: "Sotuvchi-konsultant", profession: "Sotuvchi", ago: 1000 });
   await a.db.set("seek_cursor", fresh - 1);
-  const before = seekerSent(tg).length;
   let r = await new Seekers(await app()).tick(10);
   assert.equal(r.matched, 1);
   assert.equal(r.instant, 1);
-  assert.equal(seekerSent(tg).length, before + 1);
   m = lastSeek(tg);
-  assert.equal(m.chat_id, USER);
-  assert.match(m.text, /Sotuvchi-konsultant[\s\S]*\+998 93 777 66 55/);
-  r = await new Seekers(await app()).tick(10);
-  assert.equal(r.instant, 0, "ikkinchi marta yuborilmaydi");
-
-  // ---- vakansiya yopildi → xabar tahrirlanadi
+  assert.match(m.text, /Sizga mos yangi vakansiya[\s\S]*Sotuvchi-konsultant/);
+  assert.ok(buttons(m).some((b) => b.callback_data === `l:${fresh}`) && buttons(m).some((b) => b.callback_data === "fd"));
+  const notifId = (await a.db.one("SELECT msg_id FROM seek_match WHERE post_id=?", fresh)).msg_id;
+  // xabar ostida 👍 — xabar joyida qoladi, baholash tugmalari olinadi
+  await user(onMsg(USER, notifId, `l:${fresh}`, m.reply_markup));
+  const em = tg.last("editMessageReplyMarkup");
+  assert.equal(em.message_id, notifId);
+  assert.ok(!em.reply_markup.inline_keyboard.flat().some((b) => /^[lx]:/.test(b.callback_data || "")));
+  // ---- yopildi — xabar tahrirlanadi
   await a.db.run("UPDATE posts SET status='closed' WHERE id=?", fresh);
   r = await new Seekers(await app()).tick(10);
   assert.equal(r.closed, 1);
-  m = tg.calls.filter((c) => c.method === "editMessageText" && c.token === SEEK_TOKEN).at(-1);
-  assert.match(m.text, /YOPILDI/);
-  assert.doesNotMatch(m.text, /777 66 55/);
+  assert.match(tg.last("editMessageText").text, /Bu vakansiya yopildi/);
 
-  // ---- foydalanuvchi kanaldan chiqdi → xabarlar to'xtaydi, bitta eslatma
+  // ---- kanaldan chiqdi: xabarlar to'xtaydi, bitta eslatma
   tg.memberOf[NAMANGAN].delete(USER);
-  await a.db.run("UPDATE seekers SET sub_ok_at=NULL");
-  const p2 = await addPost(a.db, { title: "Sotuvchi 2", profession: "Sotuvchi", ago: 20 * 60 });
+  await admin(joinUpd(NAMANGAN, USER, "left", "member"));
+  assert.equal((await a.db.one("SELECT sub_ok_at FROM seekers WHERE user_id=?", USER)).sub_ok_at, null);
+  const p2 = await addPost(a.db, { title: "Sotuvchi kerak", profession: "Sotuvchi", ago: 1000 });
   await a.db.set("seek_cursor", p2 - 1);
   r = await new Seekers(await app()).tick(10);
   assert.equal(r.instant, 0);
   assert.match(lastSeek(tg).text, /kanalimizdan chiqib ketgansiz/);
   tg.memberOf[NAMANGAN].add(USER);
 
-  // ---- shikoyat → adminga tugmalar bilan; admin raqamni qora ro'yxatga qo'shadi
-  await user(cbq(USER, `sh:${srcOnly}`));
-  const toAdmin = tg.calls.filter((c) => c.method === "sendMessage" && c.chat_id === ADMIN && c.token !== SEEK_TOKEN).at(-1);
-  assert.match(toAdmin.text, /Ish izlovchi shikoyati[\s\S]*Sotuvchi-kassir/);
-  await user(cbq(USER, `sh:${srcOnly}`)); // ikkinchi marta — hisobga olinmaydi
-  assert.equal((await a.db.one("SELECT COUNT(*) AS c FROM complaints")).c, 1);
+  // ---- shikoyat: 3 ta — bot ichida yashiriladi, admin xabardor (kanaldagi post joyida)
+  for (const uid of [USER, 6001, 6002]) {
+    if (uid !== USER) await a.db.run("INSERT INTO seekers(user_id, regions, joined_at, v2) VALUES(?, 'namangan', 0, 1)", uid);
+    await user(onMsg(uid, 9, `sh:${srcOnly}`));
+  }
+  const alert = tg.calls.filter((c) => c.token !== SEEK_TOKEN && c.method === "sendMessage" && /shikoyati/.test(c.text)).at(-1);
+  assert.match(alert.text, /\(3 ta\)[\s\S]*avtomatik yashirildi/);
+  await user(await onCard(a.db, USER, "rf"));
+  await user(await onCard(a.db, USER, "fd"));
+  assert.ok(!/Sotuvchi-kassir/.test(lastSeek(tg).text));
+  // admin «hammasi joyida» — qaytadan ko'rinadi; «qora ro'yxat» — yashirin qoladi
+  await admin(cbq(ADMIN, `cmp:ok:${srcOnly}`));
+  assert.equal((await a.db.one("SELECT MIN(resolved) AS r FROM complaints WHERE post_id=?", srcOnly)).r, 1);
   await admin(cbq(ADMIN, `cmp:bl:${srcOnly}`));
   assert.ok(await a.db.one("SELECT 1 FROM blacklist WHERE value='912223344'"));
+  assert.equal((await a.db.one("SELECT MIN(resolved) AS r FROM complaints WHERE post_id=?", srcOnly)).r, 2);
 
-  // ---- admin panelida statistika
+  // ---- admin statistikasi
   await admin(cbq(ADMIN, "sk"));
-  assert.match(lastAdmin(tg).text, /Foydalanuvchilar: <b>1<\/b>[\s\S]*sotuvc — 2/);
+  assert.match(lastAdmin(tg).text, /Foydalanuvchilar: <b>3<\/b>[\s\S]*Qiziqishi aniqlanganlar[\s\S]*sotuv/);
+  await admin(cbq(ADMIN, "skic"));
+  assert.equal((await app()).db.get("seeker_instant_cap"), 5);
 
-  // ---- rezyume (ixtiyoriy)
-  await user(cbq(USER, "rz"));
+  // ---- sozlamalar: xabarlar avtomatik → kechqurun → o'chiq → avtomatik
+  await user(await onCard(a.db, USER, "st"));
+  assert.match(lastSeek(tg).text, /Sozlamalar[\s\S]*Namangan[\s\S]*sotuvc[\s\S]*avtomatik/);
+  await user(await onCard(a.db, USER, "nt"));
+  assert.equal((await a.db.one("SELECT mode FROM seekers WHERE user_id=?", USER)).mode, "daily");
+  await user(await onCard(a.db, USER, "nt"));
+  assert.equal((await a.db.one("SELECT active FROM seekers WHERE user_id=?", USER)).active, 0);
+  await user(await onCard(a.db, USER, "nt"));
+  assert.deepEqual({ ...(await a.db.one("SELECT active, mode FROM seekers WHERE user_id=?", USER)) }, { active: 1, mode: "auto" });
+
+  // ---- rezyume: hammasi xabar ostidagi tugmalar bilan, yozilgan javoblar o'chiriladi
+  await user(await onCard(a.db, USER, "rz"));
   await user(msg(USER, "Sotuvchi-konsultant"));
-  await user(cbq(USER, "rze:2"));
-  await user(msg(USER, "5 mln"));
+  assert.match(lastSeek(tg).text, /2\/5[\s\S]*Tajribangiz/);
+  await user(await onCard(a.db, USER, "rze:2"));
+  await user(await onCard(a.db, USER, "rzs:5000000"));
   await user(msg(USER, "Kosonsoyda yashayman"));
-  await user(msg(USER, "⏭ O'tkazib yuborish"));
-  assert.match(lastSeek(tg).text, /Rezyumengiz[\s\S]*1–3 yil[\s\S]*5 000 000 so'm/);
-  const rz = JSON.parse((await a.db.one("SELECT resume FROM seekers WHERE user_id=?", USER)).resume);
-  assert.equal(rz.salary, 5e6);
+  await user(await onCard(a.db, USER, "rzph"));
+  assert.match(lastSeek(tg).text, /Rezyumengiz[\s\S]*1–3 yil[\s\S]*5 000 000 so'm[\s\S]*Kosonsoy/);
+  assert.equal(JSON.parse((await a.db.one("SELECT resume FROM seekers WHERE user_id=?", USER)).resume).salary, 5e6);
 
   // ---- ma'lumotlarni o'chirish
-  await user(cbq(USER, "dely"));
+  await user(await onCard(a.db, USER, "dely"));
   assert.equal(await a.db.one("SELECT 1 FROM seekers WHERE user_id=?", USER), null);
+});
+
+test("joylashuv bo'yicha viloyat va eski foydalanuvchining pastki klaviaturasi olib tashlanadi", async () => {
+  const { tg, app, a } = await setup();
+  await a.db.set("seeker_token", SEEK_TOKEN);
+  await a.db.set("seeker_require_sub", false);
+  const user = async (u) => handleSeekerUpdate(await app(), u);
+  const U2 = 7001;
+  await addPost(a.db, { title: "Haydovchi", profession: "Haydovchi", region: "samarqand" });
+  await user(msg(U2, "/start"));
+  const kbMsg = seekerSent(tg).find((c) => c.reply_markup?.keyboard);
+  assert.ok(kbMsg.reply_markup.keyboard[0][0].request_location);
+  assert.match(lastSeek(tg).text, /Qaysi viloyatda/);
+  assert.ok(buttons(lastSeek(tg)).some((b) => b.callback_data === "r1:samarqand"));
+  // Samarqand shahri koordinatalari
+  tg.clear();
+  await user(msg(U2, undefined, { location: { latitude: 39.65, longitude: 66.96 } }));
+  assert.equal((await a.db.one("SELECT regions FROM seekers WHERE user_id=?", U2)).regions, "samarqand");
+  assert.ok(tg.calls.some((c) => c.token === SEEK_TOKEN && c.reply_markup?.remove_keyboard));
+  assert.match(lastSeek(tg).text, /Viloyatingiz: <b>Samarqand<\/b>[\s\S]*Haydovchi/);
+  // O'zbekistondan tashqarida — viloyat so'raladi
+  await user(msg(7002, "/start"));
+  await user(msg(7002, undefined, { location: { latitude: 55.75, longitude: 37.62 } }));
+  assert.match(lastSeek(tg).text, /tashqarida/);
+
+  // eski versiya foydalanuvchisi: pastki klaviatura bir marta olib tashlanadi, eski tugma matni ham ishlaydi
+  await a.db.run("INSERT INTO seekers(user_id, regions, joined_at) VALUES(7003, 'samarqand', 0)");
+  tg.clear();
+  await user(msg(7003, "⚙️ Sozlamalar"));
+  assert.ok(tg.calls.some((c) => c.reply_markup?.remove_keyboard));
+  assert.match(lastSeek(tg).text, /Sozlamalar/);
+  assert.equal((await a.db.one("SELECT v2 FROM seekers WHERE user_id=7003")).v2, 1);
+  tg.clear();
+  await user(msg(7003, "/start"));
+  assert.ok(!tg.calls.some((c) => c.reply_markup?.remove_keyboard), "faqat bir marta");
 });
 
 test("kuniga 1 marta to'plam va kanallarda kunlik dayjest", async () => {
@@ -197,7 +289,10 @@ test("kuniga 1 marta to'plam va kanallarda kunlik dayjest", async () => {
   await a.db.set("seeker_username", "bizdaish_ish_bot");
   tg.memberOf = { [NAMANGAN]: new Set([USER]) };
   const t = Math.floor(Date.now() / 1000);
-  await a.db.run("INSERT INTO seekers(user_id, regions, keywords, mode, joined_at, sub_ok_at) VALUES(?, 'namangan', 'sotuvc', 'daily', ?, ?)", USER, t, t);
+  await a.db.run("INSERT INTO seekers(user_id, regions, keywords, mode, joined_at, last_seen, sub_ok_at, v2) VALUES(?, 'namangan', 'sotuvc', 'daily', ?, ?, ?, 1)", USER, t, t, t);
+  // qiziqishi hali yo'q foydalanuvchi — viloyatning eng yaxshi bugungi vakansiyalari
+  await a.db.run("INSERT INTO seekers(user_id, regions, mode, joined_at, last_seen, sub_ok_at, v2) VALUES(5002, 'namangan', 'auto', ?, ?, ?, 1)", t, t, t);
+  tg.memberOf[NAMANGAN].add(5002);
   const ids = [];
   for (let i = 0; i < 4; i++) ids.push(await addPost(a.db, { title: `Sotuvchi ${i}`, profession: "Sotuvchi", ago: 30 * 60, salary: (3 + i) * 1e6 }));
   for (const [i, id] of ids.entries()) await publish(a.db, id, NAMANGAN, 100 + i);
@@ -213,9 +308,12 @@ test("kuniga 1 marta to'plam va kanallarda kunlik dayjest", async () => {
     // 19:30 — to'plam yuboriladi
     Date.now = () => day.getTime() + 4.5 * 3600 * 1000;
     r = await new Seekers(await app()).tick(10);
-    assert.equal(r.daily, 1);
-    const m = lastSeek(tg);
+    assert.equal(r.daily, 2);
+    const sent = seekerSent(tg);
+    const m = sent.filter((c) => c.chat_id === USER).at(-1);
     assert.match(m.text, /Bugun sizga mos 4 ta vakansiya/);
+    const top = sent.filter((c) => c.chat_id === 5002).at(-1);
+    assert.match(top.text, /Bugungi eng yaxshi vakansiyalar<\/b> — Namangan[\s\S]*👍[\s\S]*1️⃣ 💼 <b>Sotuvchi 3<\/b>/);
     assert.ok(buttons(m).some((b) => b.url === "https://t.me/bizdaish_namangan/103"));
     r = await new Seekers(await app()).tick(10);
     assert.equal(r.daily, 0, "kuniga bir marta");

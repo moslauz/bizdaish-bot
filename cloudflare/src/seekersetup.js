@@ -5,13 +5,9 @@ import { Bot } from "./tg.js";
 
 export const seekerSecret = (token) => webhookSecret("seeker:" + token);
 
-const DESCRIPTION = "Bizda ish — O'zbekiston bo'yicha vakansiyalar.\n\n🔎 Kasb va joy bo'yicha qidiring\n🔔 Sizga mos yangi vakansiya chiqishi bilan xabar oling\n📄 Ixtiyoriy rezyume\n\nBoshlash uchun /start bosing.";
-const SHORT = "O'zbekiston bo'yicha vakansiyalar: qidiruv va mos ish haqida xabar.";
-const COMMANDS = [
-  { command: "start", description: "Boshlash" }, { command: "qidirish", description: "Vakansiya qidirish" },
-  { command: "sozlamalar", description: "Viloyat, kasb, xabar usuli" }, { command: "rezyume", description: "Rezyume (ixtiyoriy)" },
-  { command: "help", description: "Yordam" }, { command: "stop", description: "Xabarlarni to'xtatish" },
-];
+const DESCRIPTION = "Bizda ish — O'zbekiston bo'yicha eng yangi vakansiyalar.\n\n📋 Viloyatingizdagi vakansiyalar bitta kartochkada\n👍 Yoqqanini belgilang — o'xshash yangi e'lonlar chiqishi bilan xabar beraman\n🔎 Istalgan kasb bo'yicha qidiruv\n\nBoshlash uchun /start bosing.";
+const SHORT = "O'zbekiston bo'yicha vakansiyalar: sizga mos ishni o'zi topib yuboradi.";
+const COMMANDS = [{ command: "start", description: "Vakansiyalar" }];
 
 /** Webhook va bot sozlamalarini tekshiradi (6 soatda bir) yoki majburan qayta o'rnatadi. */
 export async function ensureSeekerWebhook(app, force = false) {
@@ -20,7 +16,7 @@ export async function ensureSeekerWebhook(app, force = false) {
   if (!token || !env.PUBLIC_URL) return null;
   const url = env.PUBLIC_URL.replace(/\/$/, "") + "/seeker";
   const secret = await seekerSecret(token);
-  const key = (await sha256hex(url + secret + "v1")).slice(0, 16);
+  const key = (await sha256hex(url + secret + "v2")).slice(0, 16);
   const st = db.get("seeker_webhook") || {};
   if (!force && st.key === key && now() - (st.checked || 0) < 6 * 3600) return st;
   const bot = new Bot(token, app.fetch);

@@ -196,7 +196,10 @@ export class DB {
       "ALTER TABLE sources ADD COLUMN kq_miss INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE ai_providers ADD COLUMN max_batch INTEGER NOT NULL DEFAULT 0",
       "CREATE TABLE IF NOT EXISTS source_skip (username TEXT PRIMARY KEY, added_at INTEGER NOT NULL)",
-      "ALTER TABLE posts ADD COLUMN stext TEXT"]) {
+      "ALTER TABLE posts ADD COLUMN stext TEXT",
+      "ALTER TABLE seekers ADD COLUMN dislikes TEXT NOT NULL DEFAULT ''", "ALTER TABLE seekers ADD COLUMN ui_msg INTEGER",
+      "ALTER TABLE seekers ADD COLUMN v2 INTEGER NOT NULL DEFAULT 0", "ALTER TABLE seekers ADD COLUMN src TEXT",
+      "CREATE INDEX IF NOT EXISTS posts_region ON posts(region, created_at)"]) {
       try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
     }
     const cnt = await this.one("SELECT COUNT(*) AS c FROM wordlists");

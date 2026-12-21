@@ -11,8 +11,8 @@ import { Seekers } from "./seekers.js";
 import { ensureSeekerWebhook } from "./seekersetup.js";
 import { Bot } from "./tg.js";
 
-export const SCHEMA_VERSION = 7;
-export const ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member"];
+export const SCHEMA_VERSION = 8;
+export const ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member", "chat_member"];
 
 export async function sha256hex(s) {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));

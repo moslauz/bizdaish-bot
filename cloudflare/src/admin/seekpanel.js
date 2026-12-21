@@ -10,7 +10,7 @@ async function seekView(ctx, note = "") {
   const { db } = ctx;
   const u = db.get("seeker_username");
   const t = now();
-  const st = await db.one(`SELECT COUNT(*) AS n, SUM(active=1 AND blocked=0) AS act, SUM(mode='daily') AS daily, SUM(resume IS NOT NULL) AS rz,
+  const st = await db.one(`SELECT COUNT(*) AS n, SUM(active=1 AND blocked=0) AS act, SUM(mode='daily' AND active=1) AS daily, SUM(active=0 AND blocked=0) AS off, SUM(keywords<>'') AS learned, SUM(resume IS NOT NULL) AS rz,
     SUM(joined_at>=?) AS today, SUM(blocked) AS blocked FROM seekers`, localDayStart()) || {};
   const sent = await db.one("SELECT COUNT(*) AS c FROM seek_match WHERE sent=1 AND sent_at>=?", localDayStart());
   const cmp = await db.one("SELECT COUNT(DISTINCT post_id) AS c FROM complaints WHERE at>=?", t - 7 * 86400);
@@ -25,7 +25,8 @@ async function seekView(ctx, note = "") {
   } else {
     lines.push(`Bot: @${esc(u || "?")} · ${db.get("seeker_enabled") === false ? "⏸ o'chirilgan" : "✅ ishlayapti"}${wh.error ? ` · ⚠️ webhook: ${esc(wh.error)}` : ""}`, "",
       `Foydalanuvchilar: <b>${fmtNum(st.n || 0)}</b> (bugun +${st.today || 0}) · faol: ${st.act || 0} · botni bloklagan: ${st.blocked || 0}`,
-      `Xabar usuli: darhol ${(st.n || 0) - (st.daily || 0)} · kuniga 1 marta ${st.daily || 0}`,
+      `Xabarlar: avtomatik ${(st.act || 0) - (st.daily || 0)} · faqat kechqurun ${st.daily || 0} · o'chirgan ${st.off || 0}`,
+      `Qiziqishi aniqlanganlar (👍 yoki qidiruvdan): ${st.learned || 0}`,
       `Rezyume to'ldirganlar: ${st.rz || 0}`,
       `Bugun yuborilgan vakansiyalar: ${fmtNum(sent?.c || 0)}`,
       `Shikoyatlar (7 kun): ${cmp?.c || 0}`, "",
@@ -33,13 +34,16 @@ async function seekView(ctx, note = "") {
   }
   lines.push("", `📢 Majburiy obuna: ${db.get("seeker_require_sub") === false ? "❌" : "✅"}`,
     `📰 Foydalanuvchilarga kunlik to'plam: ${db.get("seeker_digest_time") || "19:00"}`,
-    `📰 Kanallarda kunlik dayjest: ${db.get("channel_digest") === false ? "❌" : "✅ " + (db.get("channel_digest_time") || "20:00")}`);
+    `📰 Kanallarda kunlik dayjest: ${db.get("channel_digest") === false ? "❌" : "✅ " + (db.get("channel_digest_time") || "20:00")}`,
+    `🔎 Kanal postlarida «Menga mos ish» tugmasi: ${db.get("seeker_channel_button") === false ? "❌" : "✅"}`,
+    `🔔 Kuniga darhol yuboriladigan xabarlar (bir kishiga): ${db.get("seeker_instant_cap") || 3} ta`);
   if (note) lines.push("", note);
   const rows = [[[db.get("seeker_token") ? "🔑 Tokenni almashtirish" : "🔑 Tokenni kiritish", "skt"]]];
   if (db.get("seeker_token")) rows.push([[db.get("seeker_enabled") === false ? "▶️ Yoqish" : "⏸ To'xtatish", "skon"], ["🔄 Qayta sozlash", "skw"]]);
   rows.push([["📢 Majburiy obuna: " + (db.get("seeker_require_sub") === false ? "❌" : "✅"), "skrs"]]);
   rows.push([["🕘 To'plam vaqti", "sktm:u"], ["📰 Dayjest vaqti", "sktm:c"]]);
-  rows.push([["📰 Kanal dayjesti: " + (db.get("channel_digest") === false ? "❌" : "✅"), "skcd"]]);
+  rows.push([["📰 Kanal dayjesti: " + (db.get("channel_digest") === false ? "❌" : "✅"), "skcd"], ["🔎 Kanal tugmasi: " + (db.get("seeker_channel_button") === false ? "❌" : "✅"), "skcb"]]);
+  rows.push([["🔔 Kuniga darhol: " + (db.get("seeker_instant_cap") || 3) + " ▸", "skic"]]);
   rows.push(back());
   return ctx.show(lines.join("\n"), kb(rows));
 }
@@ -48,6 +52,13 @@ on("sk", (ctx) => seekView(ctx));
 on("skt", (ctx) => ctx.ask("seeker_token", "🔑 Yangi botning tokenini yuboring (BotFather bergan, masalan <code>123456:AA…</code>).\nXabaringiz darhol o'chiriladi."));
 on("skon", async (ctx) => { await ctx.db.set("seeker_enabled", ctx.db.get("seeker_enabled") === false); return seekView(ctx); });
 on("skrs", async (ctx) => { await ctx.db.set("seeker_require_sub", ctx.db.get("seeker_require_sub") === false); return seekView(ctx); });
+on("skcb", async (ctx) => { await ctx.db.set("seeker_channel_button", ctx.db.get("seeker_channel_button") === false); return seekView(ctx); });
+on("skic", async (ctx) => {
+  const steps = [1, 2, 3, 5, 8];
+  const cur = Number(ctx.db.get("seeker_instant_cap")) || 3;
+  await ctx.db.set("seeker_instant_cap", steps[(steps.indexOf(cur) + 1) % steps.length] || 3);
+  return seekView(ctx);
+});
 on("skcd", async (ctx) => { await ctx.db.set("channel_digest", ctx.db.get("channel_digest") === false); return seekView(ctx); });
 on("skw", async (ctx) => {
   const r = await ensureSeekerWebhook(ctx.app, true);
@@ -91,7 +102,8 @@ on("cmp:", async (ctx, [op, id]) => {
     await ctx.db.batch(phones.map((p) => ["INSERT OR IGNORE INTO blacklist(value, kind, added_at) VALUES(?,?,?)", p, "phone", now()]));
     note = phones.length ? `🚫 Qora ro'yxatga qo'shildi: ${phones.join(", ")}. Bu raqamli yangi e'lonlar joylanmaydi.` : "Postda telefon raqami topilmadi.";
   } else note = "✅ Belgilandi: hammasi joyida.";
-  await ctx.db.run("UPDATE complaints SET resolved=1 WHERE post_id=?", postId);
+  // 2 — tasdiqlangan: bot ichida ko'rsatilmaydi; 1 — hammasi joyida: yana ko'rsatiladi
+  await ctx.db.run("UPDATE complaints SET resolved=? WHERE post_id=?", op === "ok" ? 1 : 2, postId);
   const keep = op === "ok" ? [] : [[["✅ Hammasi joyida", `cmp:ok:${postId}`]]];
   return ctx.show(`${note}\n\nPost #${postId}`, keep.length ? kb(keep) : undefined);
 });

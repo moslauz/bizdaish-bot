@@ -32,14 +32,17 @@ Qolganini botning **🧭 Sozlash ro'yxati** bo'limi qadamma-qadam ko'rsatadi:
 
 ## 👤 Ish izlovchilar boti
 
-Alohida ochiq bot: ish izlovchi viloyati va kasbini tanlaydi, mos vakansiya chiqishi bilan xabar oladi (yoki kuniga bir marta to'plam), istalgan so'z bo'yicha qidiradi.
+Alohida ochiq bot. Chatda doim bitta «jonli kartochka» turadi, barcha tugmalar xabar ostida; bosilganda shu kartochka o'zgaradi.
 
-- **Ulash:** @BotFather → /newbot → tokenni admin panelda «👤 Ish izlovchilar boti» → «🔑 Tokenni kiritish» orqali yuboring (xabar o'chiriladi). Webhook, buyruqlar va tavsifni bot o'zi sozlaydi.
-- **Majburiy obuna:** foydalanuvchi tanlagan viloyat kanaliga (kanali bo'lmasa — umumiy kanalga) obuna bo'lishi kerak. Obunani asosiy bot tekshiradi, yangi botni kanalga admin qilish shart emas.
-- **Qidiruv** barcha manba kanallardagi, filtr va halollik tekshiruvidan o'tgan vakansiyalardan (oxirgi 7 kun). Kanalimizda chiqqan e'lon kanalga olib boradi, faqat manbada bo'lgani botning o'zida ko'rsatiladi. Lotin/kirill farqi yo'q.
-- **Yopilgan vakansiya:** foydalanuvchiga yuborilgan xabar «yopildi» deb tahrirlanadi.
-- **Shikoyat:** har xabar ostida «⚠️ Shikoyat». 1- va 3-shikoyatda admin tugmalar bilan xabar oladi (kanallardan olib tashlash / raqamni qora ro'yxatga / hammasi joyida). Bot o'zi hech narsani o'chirmaydi.
-- **Rezyume** ixtiyoriy, hech qayerda e'lon qilinmaydi — faqat mos vakansiyalarni tanlash uchun.
+- **Ulash:** @BotFather → /newbot → tokenni admin panelda «👤 Ish izlovchilar boti» → «🔑 Tokenni kiritish» orqali yuboring (xabar o'chiriladi). Webhook, /start buyrug'i va tavsifni bot o'zi sozlaydi.
+- **Savolsiz boshlash:** viloyat kanal postidagi «🔎 Menga mos ish topish» tugmasidan o'zi olinadi. Bo'lmasa, foydalanuvchi bir bosishda tanlaydi yoki joylashuvini yuboradi (eng yaqin shahar bo'yicha aniqlanadi; joylashuv tugmasi Telegram cheklovi sabab pastda chiqadi va viloyat tanlangach o'zi yo'qoladi).
+- **Majburiy obuna e'lonlardan oldin:** viloyat kanaliga (kanali bo'lmasa — umumiy kanalga). Foydalanuvchi kanalga qo'shilishi bilan asosiy bot buni sezadi va lenta o'zi ochiladi. Kanaldan chiqsa — xabarlar to'xtaydi, bitta eslatma boradi.
+- **Lenta:** viloyatdagi oxirgi 7 kunlik vakansiyalar, ⬅️ ➡️ bilan. «👍 Mos» — kasb qiziqishlarga qo'shiladi va shunday yangi e'lonlar keladi; «👎 Mos emas» — bunday e'lonlar ko'rsatilmaydi. Yozib qidirilgan kasb ham qiziqishlarga qo'shiladi.
+- **Qidiruv** barcha manba kanallardagi, filtr va halollik tekshiruvidan o'tgan vakansiyalardan. Kanalimizda chiqqan e'lon kanalga olib boradi, faqat manbada bo'lgani botning o'zida to'liq ko'rsatiladi. Lotin/kirill farqi yo'q.
+- **Xabarlar o'zi sozlanadi:** kuniga 3 tagacha eng mosi darhol (admin panelda o'zgartiriladi), qolgani kechqurun (standart 19:00) bitta ro'yxatda. Qiziqishi hali yo'qlarga — viloyatning bugungi eng yuqori maoshli vakansiyalari. 3 kundan beri kirmaganlarga faqat kechki ro'yxat, 14 kundan keyin 3 kunda bir, 30 kundan keyin haftada bir.
+- **Yopilgan vakansiya:** yuborilgan xabar «yopildi» deb tahrirlanadi.
+- **Shikoyat (⚠️):** 1- va 3-shikoyatda admin tugmalar bilan xabar oladi. 3 ta shikoyat tushgan e'lon faqat bot ichida yashiriladi; kanaldagi post joyida qoladi, qaror adminda («Hammasi joyida» — qayta ko'rinadi).
+- **Rezyume** ixtiyoriy, tugmalar bilan 1 daqiqada to'ldiriladi, hech qayerda e'lon qilinmaydi.
 - **Kanallarda kunlik dayjest** (standart 20:00): bugun joylangan eng yuqori maoshli 10 ta vakansiya, bot havolasi bilan. Kanalda bugun 3 tadan kam post bo'lsa chiqmaydi.
 
 ## Bepul limitlar haqida

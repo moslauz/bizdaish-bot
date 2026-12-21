@@ -8,11 +8,15 @@ import "./setup.js";
 import "./seekpanel.js";
 import { onMyChatMember } from "./panel.js";
 import { emergencyRequest } from "./content.js";
+import { onChannelMember } from "../seekerbot.js";
 
 const mainAdmin = (app) => Number(app.env.ADMIN_ID || app.db.get("admin_id")) || null;
 
+
 export async function handleUpdate(app, update) {
   if (update.my_chat_member) return onMyChatMember(app, update.my_chat_member);
+  // kanalga kimdir qo'shildi/chiqdi — ish izlovchilar botining majburiy obunasi uchun
+  if (update.chat_member) return onChannelMember(app, update.chat_member);
   const ctx = new Ctx(app, update);
   if (!ctx.from || !ctx.msg) return;
   if (update.message && update.message.chat.type !== "private") return;

@@ -54,7 +54,11 @@ export class Publisher {
     return !!(row && !row.posted);
   }
 
-  markup(link, extra = null) {
+  /**
+   * Post tugmalari. region berilsa (kanal postlari) — ish izlovchilar botiga «Menga mos ish» tugmasi qo'shiladi:
+   * u botni shu viloyat bilan ochadi (foydalanuvchi hech narsa tanlamaydi).
+   */
+  markup(link, extra = null, region = undefined) {
     const rows = [];
     for (const row of (extra ?? this.db.get("buttons")) || []) {
       const btns = [];
@@ -67,6 +71,11 @@ export class Publisher {
         if (url) btns.push({ text: b.text, url });
       }
       if (btns.length) rows.push(btns);
+    }
+    const bot = this.db.get("seeker_username");
+    if (region !== undefined && bot && this.db.get("seeker_enabled") !== false && this.db.get("seeker_channel_button") !== false) {
+      const arg = region && region !== "butun" ? `r_${region}` : "c";
+      rows.push([{ text: this.db.get("seeker_button_text") || "🔎 Menga mos ish topish", url: `https://t.me/${bot}?start=${arg}` }]);
     }
     return rows.length ? { inline_keyboard: rows } : undefined;
   }
@@ -120,8 +129,8 @@ export class Publisher {
     let msg;
     try {
       msg = image
-        ? await this.bot.call("sendPhoto", { chat_id: ch.chat_id, photo: image, caption: text, parse_mode: "HTML", reply_markup: this.markup(null) })
-        : await this.bot.send(ch.chat_id, text, { reply_markup: this.markup(null) });
+        ? await this.bot.call("sendPhoto", { chat_id: ch.chat_id, photo: image, caption: text, parse_mode: "HTML", reply_markup: this.markup(null, null, post.region) })
+        : await this.bot.send(ch.chat_id, text, { reply_markup: this.markup(null, null, post.region) });
     } catch (e) {
       if (!(e instanceof TgError)) throw e;
       if (e.retryAfter) {
@@ -140,7 +149,7 @@ export class Publisher {
     const hasShare = (this.db.get("buttons") || []).some((row) => row.some((b) => b.url === "{share}"));
     if (hasShare) {
       try {
-        await this.bot.call("editMessageReplyMarkup", { chat_id: ch.chat_id, message_id: msg.message_id, reply_markup: this.markup(link) });
+        await this.bot.call("editMessageReplyMarkup", { chat_id: ch.chat_id, message_id: msg.message_id, reply_markup: this.markup(link, null, post.region) });
       } catch { /* muhim emas */ }
     }
     await this.db.batch([
@@ -163,7 +172,7 @@ export class Publisher {
 
   async editPublication(pub, text) {
     const ch = await this.db.one("SELECT * FROM channels WHERE chat_id=?", pub.channel_id);
-    const mk = this.markup(ch ? postLink(ch, pub.message_id) : null);
+    const mk = this.markup(ch ? postLink(ch, pub.message_id) : null, null, pub.region ?? null);
     try {
       if (pub.has_photo) {
         await this.bot.call("editMessageCaption", { chat_id: pub.channel_id, message_id: pub.message_id, caption: text, parse_mode: "HTML", reply_markup: mk });
