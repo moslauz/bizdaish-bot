@@ -82,3 +82,34 @@ test("telefon jadvali: eski postlar ko'chiriladi va aniq qidiruv ishlaydi", asyn
   assert.equal((await a.processor.postsByPhone(999, "+998 90 123-45-67")).length, 3);
   assert.equal((await a.processor.postsByPhone(1, "931112233")).length, 1);
 });
+
+test("faol soatlar: ko'rishlardan og'irlik, oraliq qisqaradi; /holat svetofori", async () => {
+  const { env, tg, fetchImpl } = makeEnv();
+  const a = await makeApp(env, { fetchImpl });
+  const CH = -1005;
+  const day = 86400, t0 = Math.floor(Date.now() / 1000) - 2 * day;
+  const base = t0 - (t0 + 5 * 3600) % day; // mahalliy 00:00
+  await a.db.run("INSERT INTO channels(chat_id, username, title, added_at) VALUES(?,?,?,?)", CH, "kanal", "Kanal", t0);
+  const stmts = [];
+  for (let d = 0; d < 10; d++) {
+    for (const [h, v] of [[9, 100], [12, 100], [20, 300], [15, 100]]) {
+      stmts.push(["INSERT INTO publications(post_id, channel_id, message_id, region, published_at, views) VALUES(1,?,?,?,?,?)", CH, d * 100 + h, "namangan", base - d * day + h * 3600, v]);
+    }
+  }
+  await a.db.batch(stmts);
+  assert.equal(await a.jobs.hourWeights(), 1);
+  const w = a.db.get("hour_weights")[CH];
+  assert.ok(w[20] > 1.5 && w[9] < 0.7, JSON.stringify(w));
+  assert.equal(w[3], 1, "ma'lumot yo'q soat — o'zgarmaydi");
+  assert.equal(a.publisher.hourWeight(CH, 20), 1.6, "yuqori chegara");
+  await a.db.set("smart_hours", false);
+  assert.equal(a.publisher.hourWeight(CH, 20), 1);
+
+  // /holat
+  await a.db.set("admin_id", 777);
+  const { handleUpdate } = await import("../src/admin/router.js");
+  const { msg } = await import("./helpers.js");
+  await handleUpdate(await makeApp(env, { fetchImpl }), msg(777, "/holat"));
+  const m = tg.calls.filter((c) => c.method === "sendMessage").at(-1);
+  assert.match(m.text, /Tizim holati[\s\S]*🔴 <b>E'tibor kerak<\/b>[\s\S]*Taymer ishlamayapti[\s\S]*Baza \(bugun\)/);
+});

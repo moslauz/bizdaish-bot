@@ -23,8 +23,9 @@ async function oncePer(db, key, cooldown) {
 async function ownChannels(db) {
   const hist = db.get("own_subs") || {};
   const last = hist[Object.keys(hist).sort().pop()] || {};
-  return (await db.all("SELECT chat_id, username, title FROM channels WHERE active=1"))
-    .map((c) => ({ username: c.username || null, title: c.title || "", subs: last[c.chat_id] ?? null }));
+  const general = db.get("general_channel_id");
+  return (await db.all("SELECT c.chat_id, c.username, c.title, (SELECT r.region FROM routes r WHERE r.channel_id=c.chat_id LIMIT 1) AS region FROM channels c WHERE c.active=1"))
+    .map((c) => ({ username: c.username || null, title: c.title || "", subs: last[c.chat_id] ?? null, region: c.chat_id === general ? "butun" : c.region || null }));
 }
 
 export async function kqSync({ db, bot, admins, kq }) {

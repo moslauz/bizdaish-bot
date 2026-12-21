@@ -6,6 +6,7 @@ import "./ads.js";
 import "./aipanel.js";
 import "./setup.js";
 import "./seekpanel.js";
+import "./emppanel.js";
 import { onMyChatMember } from "./panel.js";
 import { emergencyRequest } from "./content.js";
 import { onChannelMember } from "../seekerbot.js";

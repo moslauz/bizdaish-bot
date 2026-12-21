@@ -366,6 +366,12 @@ export class Processor {
     if (this.db.get("keep_original")) data.original_html = await this.originalHtml(post.raw_html, text, data);
     else delete data.original_html;
     data.salary_tag = F.salaryTag(data.salary_min, data.salary_max, data.salary_currency, data.salary_period, Number(this.db.get("usd_rate")));
+    // ish beruvchi botdan yuborgan e'lon: brend paket bo'lsa — «Tasdiqlangan ish beruvchi» belgisi va navbatda oldinroq
+    let bonus = 0;
+    if (post.source_id === 0) {
+      const e = await this.db.one("SELECT e.company, e.verified, e.brand_until FROM emp_jobs j JOIN employers e ON e.user_id=j.user_id WHERE j.id=?", post.source_msg_id);
+      if (e?.verified && e.brand_until > now()) { data.verified = e.company || true; bonus = 3; }
+    }
     const regions = await this.targetRegions(post.region, data, text);
     const effective = regions.length === 1 ? regions[0] : post.region;
     let channels = [];
@@ -385,7 +391,7 @@ export class Processor {
     const status = channels.length ? "queued" : "unrouted";
     const stmts = [["UPDATE posts SET status=?, region=?, data_json=?, profession=?, stext=? WHERE id=?",
       status, effective, JSON.stringify(data), data.profession || "", searchText({ raw_text: text || post.raw_text }, data), post.id]];
-    const score = qualityScore(data);
+    const score = qualityScore(data) + bonus;
     for (const ch of channels) stmts.push(["INSERT OR IGNORE INTO queue(post_id, channel_id, priority, created_at) VALUES(?,?,?,?)", post.id, ch, score, now()]);
     stmts.push(["INSERT INTO events(ts, kind, region, source_id) VALUES(?,?,?,?)", now(), channels.length ? "queued" : "unrouted", effective, post.source_id]);
     await this.db.batch(stmts);

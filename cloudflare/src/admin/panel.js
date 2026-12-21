@@ -5,6 +5,8 @@ import { TmeError, fetchChannel, parseRef } from "../tme.js";
 import { back, confirm, esc, kb, mainMenu, on, onCommand, onInput, parseIntIn, regionsGrid, toHtml } from "./core.js";
 import { setupSummary } from "./setup.js";
 import { kqExclude } from "../kqsync.js";
+import { localNow } from "../publisher.js";
+import { budgetOf, fmtK, usageLevel, utcDay } from "../usage.js";
 
 const PAGE = 10;
 
@@ -26,24 +28,58 @@ async function status(ctx) {
   const waiting = await db.one("SELECT COUNT(*) AS c FROM posts WHERE status='new'");
   await app.ai.load();
   const pause = app.publisher.pauseReason();
-  let aiState = db.get("ai_enabled") ? (app.ai.available ? "✅ " + esc(app.ai.label) : "❌ AI qo'shilmagan") : "⏸ o'chirilgan";
+  const aiOn = db.get("ai_enabled");
+  let aiState = aiOn ? (app.ai.available ? "✅ " + esc(app.ai.label) : "❌ AI qo'shilmagan") : "⏸ o'chirilgan";
   const streak = db.get("ai_fail_streak") || 0;
   if (streak) aiState += ` (ketma-ket xatolar: ${streak})`;
   const sched = db.get("sched_status");
   const lastRun = sched ? Math.max(0, now() - sched.at) : null;
-  const text = [
-    "🩺 <b>Tizim holati</b>", "",
-    `AI: ${aiState}`,
-    `Joylash: ${pause ? "⏸ " + pause : "▶️ ishlayapti"}`,
-    `Kanallar: ${ch.ok || 0}/${ch.c} ishlayapti`,
-    `Manbalar: ${src.c} ta (${src.e || 0} ta xato, ${src.p || 0} ta to'xtatilgan)`,
-    `Navbat: ${queue.c} ta · AI tekshiruvini kutayotgan: ${waiting.c} ta`,
-    `Oxirgi 24 soat: 📥 ${today.r || 0} keldi, ✅ ${today.p || 0} joylandi`,
-    `Taymer: ${lastRun == null ? "—" : lastRun < 600 ? "✅ ishlayapti" : `⚠️ ${Math.round(lastRun / 60)} daqiqadan beri jim`}`,
-  ];
+  // baza o'qishlari (bugun, UTC kun)
+  const b = budgetOf(db);
+  const me = (await db.one("SELECT reads FROM usage WHERE day=?", utcDay()))?.reads || 0;
+  let kq = null;
+  if (app.env.KQ && db.get("kq_key")) {
+    try {
+      const r = await app.env.KQ.fetch("https://kanalqidiruv/api/usage", { headers: { "X-Key": db.get("kq_key") } });
+      if (r.ok) kq = await r.json();
+    } catch { /* javob bermadi */ }
+  }
+  const lvl = usageLevel(me, b);
+  const seek = db.get("seeker_token")
+    ? await db.one("SELECT (SELECT COUNT(*) FROM seekers WHERE joined_at>=?) AS nw, (SELECT COUNT(*) FROM seek_apply WHERE at>=?) AS ap", now() - 86400, now() - 86400)
+    : null;
+
+  // muammolar va nima qilish kerakligi
+  const red = [], yellow = [];
+  if (lastRun == null || lastRun > 600) red.push(["Taymer ishlamayapti", "Bir necha daqiqa kuting; davom etsa — menga yozing."]);
+  if (ch.c && !ch.ok) red.push(["Birorta kanalga post chiqmayapti", "Botni kanallarga qayta admin qiling (📢 Mening kanallarim)."]);
+  else if (ch.c && ch.ok < ch.c) yellow.push([`${ch.c - ch.ok} ta kanalga post chiqmayapti`, "O'sha kanallarda bot adminligini tekshiring."]);
+  if (aiOn && !app.ai.available) red.push(["AI ishlamayapti — postlar kutib turibdi", "🤖 AI xizmatlari → yangi bepul AI qo'shing."]);
+  else if (streak >= 5) yellow.push(["AI tez-tez xato beryapti", "🤖 AI xizmatlarida zaxira AI qo'shing."]);
+  if (lvl >= 2) red.push([`Baza limiti ${Math.round((me / b) * 100)}% — tejamkor rejim`, "Hech narsa qilish shart emas: 05:00 da o'zi tiklanadi."]);
+  else if (lvl === 1) yellow.push([`Baza limiti ${Math.round((me / b) * 100)}%`, "Kuzatyapman, hozircha harakat shart emas."]);
+  if (src.c && (src.e || 0) > src.c * 0.2) yellow.push([`${src.e} ta manba o'qilmayapti`, "📍 Viloyatlar bo'limida xato manbalarni ko'ring (bot ularni o'chirmaydi)."]);
+  if (waiting.c > 100) yellow.push([`AI tekshiruvini ${waiting.c} ta post kutyapti`, "AI limiti tugagan bo'lishi mumkin — zaxira AI qo'shing."]);
+  if (queue.c > 300) yellow.push([`Navbatda ${queue.c} ta post`, "Kanal oraliqlarini qisqartirish mumkin (⚙️ Sozlamalar)."]);
+  if (pause && pause !== "Tungi tanaffus" && pause !== "Juma tanaffusi") yellow.push([pause, "⚙️ Sozlamalardan qayta yoqing."]);
+  if (sched?.errors?.length) yellow.push(["Taymerda xatolar bor", "Pastdagi ro'yxatga qarang."]);
+  const head = red.length ? "🔴 <b>E'tibor kerak</b>" : yellow.length ? "🟡 <b>Ishlayapti, kichik muammolar bor</b>" : "🟢 <b>Hammasi joyida</b>";
+  const text = [`🩺 <b>Tizim holati</b> — ${localNow().hm}`, "", head];
+  for (const [t, fix] of [...red, ...yellow]) text.push(`• ${red.some((x) => x[0] === t) ? "🔴" : "🟡"} ${esc(t)}\n   <i>${esc(fix)}</i>`);
+  text.push("",
+    `🤖 AI: ${aiState}`,
+    `📤 Joylash: ${pause ? "⏸ " + pause : "▶️ ishlayapti"}${db.get("smart_hours") !== false && db.get("hour_weights") ? " · ⏰ faol soatlarga moslashgan" : ""}`,
+    `📢 Kanallar: ${ch.ok || 0}/${ch.c} ishlayapti`,
+    `📡 Manbalar: ${src.c} ta (${src.e || 0} ta xato, ${src.p || 0} ta to'xtatilgan)`,
+    `📋 Navbat: ${queue.c} ta · AI kutayotgan: ${waiting.c} ta`,
+    `📈 24 soatda: 📥 ${today.r || 0} keldi, ✅ ${today.p || 0} joylandi`,
+    `⏱ Taymer: ${lastRun == null ? "—" : lastRun < 600 ? "✅ ishlayapti" : `⚠️ ${Math.round(lastRun / 60)} daqiqadan beri jim`}`,
+    `🗄 Baza (bugun): Bizda ish ${fmtK(me)} / ${fmtK(b)}${kq?.reads != null ? ` · Kanal qidiruv ${fmtK(kq.reads)} / ${fmtK(kq.budget)}` : ""}`);
+  if (seek) text.push(`👤 Izlovchilar boti (24 soat): +${seek.nw || 0} foydalanuvchi · 📨 ${seek.ap || 0} murojaat`);
   if (sched?.errors?.length) text.push("", "Oxirgi xatolar:", ...sched.errors.map((e) => "• " + esc(e)));
-  await ctx.show(text.join("\n"), kb([back()]));
+  await ctx.show(text.join("\n"), kb([[["🔄 Yangilash", "status"]], back()]));
 }
+onCommand("holat", status);
 onCommand("status", status);
 on("status", status);
 

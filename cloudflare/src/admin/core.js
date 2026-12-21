@@ -37,7 +37,7 @@ export function mainMenu() {
     [["📋 Navbat", "q"], ["💰 Reklama", "ad"]],
     [["📊 Statistika", "st"], ["⚙️ Sozlamalar", "se"]],
     [["🤖 AI xizmatlari", "ai"], ["🧭 Sozlash ro'yxati", "setup"]],
-    [["👤 Ish izlovchilar boti", "sk"]],
+    [["👤 Ish izlovchilar boti", "sk"], ["🩺 Holat", "status"]],
   ]);
 }
 

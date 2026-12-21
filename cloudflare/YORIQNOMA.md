@@ -40,7 +40,10 @@ Alohida ochiq bot. Chatda doim bitta «jonli kartochka» turadi, barcha tugmalar
 - **Lenta:** viloyatdagi oxirgi 7 kunlik vakansiyalar, ⬅️ ➡️ bilan. «👍 Mos» — kasb qiziqishlarga qo'shiladi va shunday yangi e'lonlar keladi; «👎 Mos emas» — bunday e'lonlar ko'rsatilmaydi. Yozib qidirilgan kasb ham qiziqishlarga qo'shiladi.
 - **Qidiruv** barcha manba kanallardagi, filtr va halollik tekshiruvidan o'tgan vakansiyalardan. Kanalimizda chiqqan e'lon kanalga olib boradi, faqat manbada bo'lgani botning o'zida to'liq ko'rsatiladi. Lotin/kirill farqi yo'q.
 - **Xabarlar o'zi sozlanadi:** kuniga 3 tagacha eng mosi darhol (admin panelda o'zgartiriladi), qolgani kechqurun (standart 19:00) bitta ro'yxatda. Qiziqishi hali yo'qlarga — viloyatning bugungi eng yuqori maoshli vakansiyalari. 3 kundan beri kirmaganlarga faqat kechki ro'yxat, 14 kundan keyin 3 kunda bir, 30 kundan keyin haftada bir.
-- **Yopilgan vakansiya:** yuborilgan xabar «yopildi» deb tahrirlanadi.
+- **Yopilgan vakansiya:** yuborilgan xabar «yopildi» deb tahrirlanadi va ostida shu kasbdagi 3 ta ochiq vakansiya (maoshi yuqorisi birinchi) chiqadi.
+- **📨 Murojaat qilish:** ish beruvchining Telegramiga tayyor xabar bilan yozish oynasi ochiladi (rezyume bo'lsa — xabarga o'zi qo'shiladi) yoki telefon raqami ko'rsatiladi. 3 kundan keyin bot natijani so'raydi: «ishga kirdim» bo'lsa xabarlarni to'xtatishni taklif qiladi; 2 kishi «bog'lanib bo'lmadi» desa — adminga ogohlantirish (post o'chirilmaydi).
+- **💰 Maoshlar:** har kuni oxirgi 2 oylik e'lonlardan kasb × viloyat bo'yicha o'rtacha maosh hisoblanadi. Kartochkada «📊 Namanganda odatda 5 mln · bu e'londa 15% yuqori» ko'rinadi; menyuda kasb bo'yicha viloyatlar taqqoslanadi.
+- **📚 Foydali:** suhbatga tayyorlanish, kasb turi bo'yicha savollar (rezyumedagi kasbga qarab), yaxshi rezyume, firibgarlikdan saqlanish, huquqlar; rezyumeni tayyor matn qilib olish.
 - **Shikoyat (⚠️):** 1- va 3-shikoyatda admin tugmalar bilan xabar oladi. 3 ta shikoyat tushgan e'lon faqat bot ichida yashiriladi; kanaldagi post joyida qoladi, qaror adminda («Hammasi joyida» — qayta ko'rinadi).
 - **Rezyume** ixtiyoriy, tugmalar bilan 1 daqiqada to'ldiriladi, hech qayerda e'lon qilinmaydi.
 - **Kanallarda kunlik dayjest** (standart 20:00): bugun joylangan eng yuqori maoshli 10 ta vakansiya, bot havolasi bilan. Kanalda bugun 3 tadan kam post bo'lsa chiqmaydi.
@@ -66,6 +69,20 @@ AI limitini tejash uchun yana ikkita narsa ishlaydi:
   (reklama, rezyume, harom, firibgarlik) AI'siz o'zi rad etadi. Vakansiyani qabul qilish har doim AI orqali;
   har 10-tasi nazorat uchun baribir AI'ga boradi. Aniqlik pasaysa, model o'zi kuzatuvchi rejimiga qaytadi
   (🤖 AI xizmatlari → 🧠 O'zi o'rganish).
+
+## 🏢 Ish beruvchilar (izlovchilar botida)
+
+- Kanal postidagi «E'lon berish» tugmasiga `https://t.me/<izlovchilar_boti>?start=e` havolasini qo'ying (🔘 Tugmalar). Havola admin panelda «👤 Ish izlovchilar boti → 🏢 Ish beruvchilar» da ko'rsatilgan.
+- Ish beruvchi viloyatni tanlab, vakansiya matnini yuboradi (telefon yoki Telegram majburiy; harom va firibgarlik so'zlari darhol rad etiladi). Admin «✅ Joylash / ❌ Rad etish» tugmasi bilan xabar oladi.
+- Tasdiqlangan e'lon odatdagi zanjirdan o'tadi: AI va halollik tekshiruvi, takror tekshiruvi, navbat, kanal. Ish beruvchiga har bosqich yoziladi, 3 kundan keyin natija keladi: ko'rishlar, botda ko'rsatilganlar, murojaatlar.
+- **Pullik xizmatlar** (rekvizit kiritilgandan keyin ko'rinadi): 📌 pin 24 soat, 🔔 mos nomzodlarga yuborish, 🔁 qayta chiqarish, 🔥 «shoshilinch» belgisi, 💎 to'plam. To'lov: rekvizit → chek rasmi → admin «✅ To'lov keldi» bosadi → xizmat darhol bajariladi. Narxlar admin panelda o'zgartiriladi.
+- **⭐ Brend paket (30 kun):** e'lonlarda «✅ Tasdiqlangan ish beruvchi» belgisi, belgilangan sondagi e'lon admin navbatisiz (AI tekshiruvi baribir bor), bepul pinlar, navbatda oldinroq. Tugashiga 3 kun qolganda eslatma.
+- Pin uchun bot kanalda «Xabarlarni qadash» huquqiga ega bo'lishi kerak.
+
+## 🩺 /holat va faol soatlar
+
+- **/holat** (yoki menyudagi «🩺 Holat»): svetofor (🟢/🟡/🔴), har bir muammo va uni hal qilish yo'li, ikkala botning bugungi baza o'qishlari, AI, navbat, kanallar, izlovchilar boti.
+- **⏰ Faol soatlarga moslash** (Sozlamalar, standart yoqiq): har kuni oxirgi 14 kundagi ko'rishlardan har kanalning qaysi soatlarda ko'proq o'qilishi hisoblanadi. Faol soatlarda postlar tezroq, sokin soatlarda sekinroq chiqadi; eng faol soatlarda eng to'liq (maoshli) e'lonlar oldinga o'tadi.
 
 ### Baza (D1) limiti nazorati
 

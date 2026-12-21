@@ -86,26 +86,38 @@ export class Publisher {
     const general = this.db.get("general_channel_id");
     const channels = await this.db.all("SELECT * FROM channels WHERE active=1 AND bot_ok=1");
     let sent = 0;
+    const hour = localNow().h;
     for (const ch of channels) {
       if (sent >= maxSends) break;
       const def = ch.chat_id === general ? this.db.get("interval_general_sec") : this.db.get("interval_region_sec");
-      const interval = ch.interval_sec || Number(def);
+      // faol soatlarda tezroq, sokin soatlarda sekinroq (o'rtacha tezlik o'zgarmaydi)
+      const w = this.hourWeight(ch.chat_id, hour);
+      const interval = (ch.interval_sec || Number(def)) / w;
       if (ch.last_post_at && now() - ch.last_post_at < interval) continue;
       if (ch.daily_limit) {
         const c = await this.db.one("SELECT COUNT(*) AS c FROM publications WHERE channel_id=? AND published_at>=?", ch.chat_id, localDayStart());
         if (c.c >= ch.daily_limit) continue;
         // kunlik limit kun bo'yi teng taqsimlanadi: qolgan vaqt / qolgan postlar
-        if (this.db.get("smart_pacing") !== false && ch.last_post_at && now() - ch.last_post_at < this.pace(ch.daily_limit - c.c)) continue;
+        if (this.db.get("smart_pacing") !== false && ch.last_post_at && now() - ch.last_post_at < this.pace(ch.daily_limit - c.c) / w) continue;
       }
-      // eng to'liq e'lon oldin; har 1 ball ≈ 30 daqiqa yangilikka teng (admin "keyingi" qilgani — 100 ball)
+      // eng to'liq e'lon oldin; har 1 ball ≈ 30 daqiqa yangilikka teng (admin "keyingi" qilgani — 100 ball).
+      // Eng faol soatlarda sifat ko'proq hisobga olinadi: eng yaxshi e'lonlar ko'proq odamga yetadi.
+      const per = w >= 1.2 ? 5400 : 1800;
       const item = await this.db.one(
-        "SELECT q.id, q.post_id FROM queue q JOIN posts p ON p.id=q.post_id WHERE q.channel_id=? AND p.status='queued' ORDER BY q.priority*1800 + q.created_at DESC, q.id LIMIT 1",
+        `SELECT q.id, q.post_id FROM queue q JOIN posts p ON p.id=q.post_id WHERE q.channel_id=? AND p.status='queued' ORDER BY q.priority*${per} + q.created_at DESC, q.id LIMIT 1`,
         ch.chat_id);
       if (!item) continue;
       if (await this.publish(item.id, item.post_id, ch)) sent++;
       if (now() < (this.db.get("flood_until") || 0)) break;
     }
     return sent;
+  }
+
+  /** Kanal uchun shu soatning og'irligi (ko'rishlar statistikasidan, 0.6–1.6; ma'lumot bo'lmasa 1). */
+  hourWeight(chatId, hour) {
+    if (this.db.get("smart_hours") === false) return 1;
+    const w = (this.db.get("hour_weights") || {})[chatId]?.[hour];
+    return w ? Math.min(1.6, Math.max(0.6, Number(w))) : 1;
   }
 
   /** Qolgan `left` ta postni tungi tanaffusgacha teng taqsimlash uchun oraliq (soniya). */

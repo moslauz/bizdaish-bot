@@ -56,6 +56,8 @@ export function render(data, region, signature, { closed = false, salaryTag = nu
     const lines = [];
     if (closed) {
       lines.push(d.language === "ru" ? "❌ <b>ВАКАНСИЯ ЗАКРЫТА</b>" : "❌ <b>VAKANSIYA YOPILDI</b>", "");
+    } else if (d.hot) {
+      lines.push(d.language === "ru" ? "🔥 <b>СРОЧНО!</b>" : "🔥 <b>SHOSHILINCH!</b>", "");
     }
     if (d.original_html) {
       lines.push(closed ? esc(maskContacts(unescapeHtml(d.original_html.replace(/<[^>]+>/g, "")))) : d.original_html);
@@ -78,6 +80,7 @@ export function render(data, region, signature, { closed = false, salaryTag = nu
       const c = contacts(d);
       if (c && !closed) lines.push("", `📞 ${c}`);
     }
+    if (d.verified) lines.push("", `✅ <b>Tasdiqlangan ish beruvchi</b>${typeof d.verified === "string" ? ": " + esc(d.verified) : ""}`);
     const tags = [];
     const reg = REGION_BY_SLUG[region];
     if (reg) tags.push("#" + reg.hashtag);

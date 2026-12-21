@@ -6,6 +6,7 @@ import { handleUpdate } from "../src/admin/router.js";
 import { handleSeekerUpdate, parseMoney } from "../src/seekerbot.js";
 import { norm, parseQuery, Seekers } from "../src/seekers.js";
 import { searchText } from "../src/stext.js";
+import { rebuildSalaryStats } from "../src/seekextra.js";
 import { cbq, makeEnv, msg } from "./helpers.js";
 
 const ADMIN = 777, USER = 5001;
@@ -31,10 +32,10 @@ async function setup() {
 }
 
 let pid = 1;
-async function addPost(db, { title, profession, region = "namangan", status = "queued", ago = 3600, phone = "+998 90 123 45 67", salary = 5000000, text }) {
+async function addPost(db, { title, profession, region = "namangan", status = "queued", ago = 3600, phone = "+998 90 123 45 67", salary = 5000000, text, usernames = [] }) {
   const t = Math.floor(Date.now() / 1000);
   const data = { title, profession, employer: "Baraka", location: "Namangan shahri", salary_text: `${salary / 1e6} mln so'm`, salary_min: salary, salary_max: salary,
-    salary_currency: "UZS", salary_period: "month", phones: [phone], usernames: [], links: [], requirements: ["Tajriba"], benefits: [], language: "uz" };
+    salary_currency: "UZS", salary_period: "month", phones: [phone], usernames, links: [], requirements: ["Tajriba"], benefits: [], language: "uz" };
   const raw = text || `${title} kerak. Namangan. Oylik ${salary / 1e6} mln. Tel ${phone}`;
   const r = await db.run(`INSERT INTO posts(source_id, source_msg_id, region, status, raw_text, data_json, profession, stext, created_at) VALUES(1,?,?,?,?,?,?,?,?)`,
     pid++, region, status, raw, JSON.stringify(data), profession, searchText({ raw_text: raw }, data), t - ago);
@@ -331,4 +332,85 @@ test("kuniga 1 marta to'plam va kanallarda kunlik dayjest", async () => {
     // umumiy kanalda bugun 3 tadan kam post — dayjest chiqmaydi
     assert.ok(!tg.calls.some((c) => c.method === "sendMessage" && c.chat_id === GENERAL && /Bugungi eng yaxshi/.test(c.text)));
   } finally { Date.now = NOW; }
+});
+
+test("murojaat, maosh statistikasi, o'xshash vakansiyalar, foydali bo'lim, natijani so'rash", async () => {
+  const { tg, app, a } = await setup();
+  await a.db.set("seeker_token", SEEK_TOKEN);
+  await a.db.set("seeker_username", "ish_bot");
+  await a.db.set("seeker_require_sub", false);
+  const user = async (u) => handleSeekerUpdate(await app(), u);
+  const U = 6001;
+  // 6 ta sotuvchi (maosh 3–8 mln) — statistika uchun
+  const ids = [];
+  for (const [i, sal] of [3e6, 4e6, 5e6, 5e6, 6e6, 8e6].entries()) {
+    ids.push(await addPost(a.db, { title: "Sotuvchi", profession: "Sotuvchi", salary: sal, ago: 3600 * (i + 1), usernames: i === 5 ? ["hr_baraka", "kanal_bot"] : [] }));
+  }
+  assert.ok((await rebuildSalaryStats(a.db, 12800)) >= 2);
+  const st = await a.db.one("SELECT * FROM salary_stats WHERE key=? AND region='namangan'", "sotuvc");
+  assert.equal(st.n, 6);
+  assert.equal(st.med, 5000000);
+
+  await user(msg(U, "/start r_namangan"));
+  let m = lastSeek(tg);
+  // eng yangisi (3 mln) — o'rtachadan past; maosh qatori va murojaat tugmasi bor
+  assert.match(m.text, /Namanganda odatda: <b>5 mln<\/b> \(4,3 mln–5,8 mln\) · bu e'londa 40% past/);
+  assert.ok(buttons(m).some((b) => b.callback_data === `ap:${ids[0]}`));
+  assert.ok(buttons(m).some((b) => b.callback_data === "mn"));
+
+  // rezyumesiz murojaat: telefon, tayyor matn, rezyume taklifi
+  await user(await onCard(a.db, U, `ap:${ids[0]}`));
+  m = lastSeek(tg);
+  assert.match(m.text, /Murojaat — Sotuvchi[\s\S]*Qo'ng'iroq qiling: <code>\+998 90 123 45 67<\/code>[\s\S]*Tayyor xabar[\s\S]*Rezyume to'ldirsangiz/);
+  assert.ok(await a.db.one("SELECT 1 AS x FROM seek_apply WHERE user_id=? AND post_id=?", U, ids[0]));
+
+  // rezyume bilan: Telegram havolasi tayyor matn (rezyume bilan) — bot nomlari olinmaydi
+  await a.db.run("UPDATE seekers SET resume=?, first_name='Ali' WHERE user_id=?", JSON.stringify({ prof: "Sotuvchi", exp: "1–3 yil", salary: 5e6, phone: "+998901112233" }), U);
+  await user(await onCard(a.db, U, `ap:${ids[5]}`));
+  m = lastSeek(tg);
+  const tgBtn = buttons(m).find((b) => b.url?.startsWith("https://t.me/hr_baraka?text="));
+  assert.ok(tgBtn, "ish beruvchiga yozish tugmasi");
+  assert.ok(!buttons(m).some((b) => /kanal_bot/.test(b.url || "")));
+  assert.match(decodeURIComponent(tgBtn.url), /Ismim: Ali[\s\S]*Tajribam: 1–3 yil[\s\S]*Telefonim: \+998901112233/);
+
+  // menyu → maoshlar → kasb bo'yicha
+  await user(await onCard(a.db, U, "mn"));
+  assert.match(lastSeek(tg).text, /Menyu/);
+  await user(await onCard(a.db, U, "mx"));
+  assert.match(lastSeek(tg).text, /Maoshlar — O'zbekiston[\s\S]*Sotuvchi: <b>5 mln<\/b>/);
+  await user(await onCard(a.db, U, "mxq"));
+  await user(msg(U, "sotuvchi"));
+  assert.match(lastSeek(tg).text, /O'zbekiston bo'yicha: <b>5 mln<\/b>[\s\S]*Namangan: 5 mln/);
+
+  // foydali: suhbat, kasb bo'yicha savollar (rezyumedagi kasbdan), rezyume matni
+  await user(await onCard(a.db, U, "fy"));
+  await user(await onCard(a.db, U, "ivt"));
+  assert.match(lastSeek(tg).text, /Savdo, kassa — suhbatda so'raladigan savollar/);
+  await user(await onCard(a.db, U, "fyk:sc"));
+  assert.match(lastSeek(tg).text, /Firibgarlikdan saqlanish/);
+  await user(await onCard(a.db, U, "rzt"));
+  assert.match(lastSeek(tg).text, /REZYUME[\s\S]*Sotuvchi/);
+
+  // 3 kundan keyin natija so'raladi; «bog'lanib bo'lmadi» → o'xshashlar
+  await a.db.run("UPDATE seek_apply SET at=at-4*86400");
+  const sk = new Seekers(await app());
+  assert.equal(await sk.followUps(5), 1);
+  m = lastSeek(tg);
+  assert.match(m.text, /murojaat qilgandingiz/);
+  const ask = buttons(m).find((b) => b.callback_data?.startsWith("ao:n:"));
+  await user(onMsg(U, 777, ask.callback_data));
+  assert.equal((await a.db.one("SELECT outcome FROM seek_apply WHERE user_id=? AND outcome IS NOT NULL", U)).outcome, "n");
+  assert.equal(await sk.followUps(5), 0, "qayta so'ralmaydi");
+
+  // yopilgan vakansiya xabari o'xshash ochiq vakansiyalar bilan almashtiriladi
+  await a.db.run("INSERT INTO seek_match(user_id, post_id, at, sent, sent_at, msg_id) VALUES(?,?,?,1,?,321)", U, ids[1], 1, 1);
+  await a.db.run("UPDATE posts SET status='closed' WHERE id=?", ids[1]);
+  await sk.markClosed(5);
+  m = tg.calls.filter((c) => c.method === "editMessageText" && c.message_id === 321).at(-1);
+  assert.match(m.text, /yopildi[\s\S]*Shunga o'xshash ochiq vakansiyalar/);
+  const sim = buttons(m).filter((b) => b.callback_data?.startsWith("v:"));
+  assert.equal(sim.length, 3);
+  assert.match(sim[0].text, /Sotuvchi · 8 mln/, "maoshi yuqorisi birinchi");
+  await user(await onCard(a.db, U, `sim:${ids[1]}`));
+  assert.match(lastSeek(tg).text, /Shunga o'xshash 5 ta ochiq vakansiya/);
 });

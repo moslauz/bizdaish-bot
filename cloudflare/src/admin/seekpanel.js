@@ -15,6 +15,7 @@ async function seekView(ctx, note = "") {
   const sent = await db.one("SELECT COUNT(*) AS c FROM seek_match WHERE sent=1 AND sent_at>=?", localDayStart());
   const cmp = await db.one("SELECT COUNT(DISTINCT post_id) AS c FROM complaints WHERE at>=?", t - 7 * 86400);
   const top = await db.all("SELECT q, n FROM seek_queries ORDER BY n DESC LIMIT 8");
+  const ap = await db.one("SELECT COUNT(*) AS n, SUM(outcome='h') AS h, SUM(outcome IS NOT NULL) AS ans FROM seek_apply WHERE at>=?", t - 30 * 86400) || {};
   const wh = db.get("seeker_webhook") || {};
   const lines = ["👤 <b>Ish izlovchilar boti</b>", ""];
   if (!db.get("seeker_token")) {
@@ -29,7 +30,8 @@ async function seekView(ctx, note = "") {
       `Qiziqishi aniqlanganlar (👍 yoki qidiruvdan): ${st.learned || 0}`,
       `Rezyume to'ldirganlar: ${st.rz || 0}`,
       `Bugun yuborilgan vakansiyalar: ${fmtNum(sent?.c || 0)}`,
-      `Shikoyatlar (7 kun): ${cmp?.c || 0}`, "",
+      `Shikoyatlar (7 kun): ${cmp?.c || 0}`,
+      `📨 Murojaatlar (30 kun): ${ap.n || 0} · javob berganlar: ${ap.ans || 0} · 🎉 ishga kirganlar: ${ap.h || 0}`, "",
       "<b>Eng ko'p qidirilgan:</b>", top.length ? top.map((r) => `• ${esc(r.q)} — ${r.n}`).join("\n") : "—");
   }
   lines.push("", `📢 Majburiy obuna: ${db.get("seeker_require_sub") === false ? "❌" : "✅"}`,
@@ -44,6 +46,7 @@ async function seekView(ctx, note = "") {
   rows.push([["🕘 To'plam vaqti", "sktm:u"], ["📰 Dayjest vaqti", "sktm:c"]]);
   rows.push([["📰 Kanal dayjesti: " + (db.get("channel_digest") === false ? "❌" : "✅"), "skcd"], ["🔎 Kanal tugmasi: " + (db.get("seeker_channel_button") === false ? "❌" : "✅"), "skcb"]]);
   rows.push([["🔔 Kuniga darhol: " + (db.get("seeker_instant_cap") || 3) + " ▸", "skic"]]);
+  if (db.get("seeker_token")) rows.push([["🏢 Ish beruvchilar", "ep"]]);
   rows.push(back());
   return ctx.show(lines.join("\n"), kb(rows));
 }

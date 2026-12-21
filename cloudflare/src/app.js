@@ -12,7 +12,7 @@ import { ensureSeekerWebhook } from "./seekersetup.js";
 import { Bot } from "./tg.js";
 import { budgetOf, fmtK, isLimitErr, usageLevel, utcDay } from "./usage.js";
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 export const ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member", "chat_member"];
 
 export async function sha256hex(s) {

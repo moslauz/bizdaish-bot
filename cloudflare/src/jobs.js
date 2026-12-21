@@ -11,6 +11,7 @@ import { kqSync } from "./kqsync.js";
 import { channelDigest } from "./seekers.js";
 import { searchText } from "./stext.js";
 import { budgetOf, fmtK, utcDay } from "./usage.js";
+import { rebuildSalaryStats } from "./seekextra.js";
 
 export const HOLIDAYS = {
   ramazon_boshi: ["Ramazon oyining boshlanishi", 9, 1],
@@ -90,6 +91,8 @@ export class Jobs {
       ["digest", 300, () => this.channelDigests()],
       ["stext", 120, () => this.backfillSearch()],
       ["phones", 60, () => this.backfillPhones()],
+      ["hours", 86400, () => this.hourWeights()],
+      ["salary", 86400, () => rebuildSalaryStats(this.db, Number(this.db.get("usd_rate")) || 12800)],
     ];
     for (const [name, every, fn] of steps) {
       if (this.left < 5) break;
@@ -430,9 +433,11 @@ export class Jobs {
     const sent = await this.db.one("SELECT COUNT(*) AS c FROM seek_match WHERE sent=1 AND sent_at>=? AND sent_at<?", since, until);
     const cmp = await this.db.one("SELECT COUNT(DISTINCT post_id) AS c FROM complaints WHERE at>=? AND at<? AND resolved=0", since, until);
     const top = await this.db.all("SELECT q FROM seek_queries WHERE last_at>=? ORDER BY n DESC LIMIT 5", since);
+    const ap = await this.db.one("SELECT SUM(at>=? AND at<?) AS n, SUM(outcome='h' AND outcome_at>=? AND outcome_at<?) AS hired FROM seek_apply", since, until, since, until);
     return [`👤 <b>Ish izlovchilar boti</b> (@${esc(this.db.get("seeker_username") || "?")})`,
       `Foydalanuvchilar: <b>${s?.n || 0}</b> (kecha +${s?.new || 0}) · faol: ${s?.act || 0} · rezyume: ${s?.rz || 0}`,
       `Yuborilgan vakansiyalar: ${sent?.c || 0}${cmp?.c ? ` · ⚠️ ko'rilmagan shikoyatlar: ${cmp.c}` : ""}`,
+      ap?.n || ap?.hired ? `📨 Murojaatlar: ${ap.n || 0}${ap.hired ? ` · 🎉 ishga kirganlar: ${ap.hired}` : ""}` : "",
       top.length ? `Ko'p qidirilgan: ${top.map((r) => esc(r.q)).join(", ")}` : ""].filter(Boolean).join("\n");
   }
 
@@ -526,6 +531,7 @@ export class Jobs {
       ["DELETE FROM seek_fsm WHERE at<?", now() - 3 * 86400],
       ["DELETE FROM seek_match WHERE at<?", now() - 14 * 86400],
       ["DELETE FROM complaints WHERE at<?", now() - 60 * 86400],
+      ["DELETE FROM seek_apply WHERE at<?", now() - 90 * 86400],
       ["DELETE FROM post_phones WHERE created_at<?", now() - (Number(this.db.get("dup_days")) + 1) * 86400],
       ["DELETE FROM usage WHERE day<?", new Date(Date.now() - 40 * 86400_000).toISOString().slice(0, 10)],
       // o'rganish misollari: oxirgi 20 000 tasi saqlanadi
@@ -563,6 +569,29 @@ export class Jobs {
         .map((p) => ["UPDATE publications SET views=? WHERE channel_id=? AND message_id=?", p.views, ch.channel_id, p.id]);
       await this.db.batch(stmts);
     }
+  }
+
+  /**
+   * Har kanal uchun soatlik og'irlik: shu soatda chiqqan postlar o'rtacha ko'rishlari / kanal o'rtachasi (oxirgi 14 kun,
+   * ko'rishlar yig'ilib bo'lgan — 1 kundan eski postlar). Kam ma'lumotli soatlar — 1.
+   */
+  async hourWeights() {
+    const rows = await this.db.all("SELECT channel_id, published_at, views FROM publications WHERE published_at>=? AND published_at<? AND views IS NOT NULL AND views>0",
+      now() - 14 * 86400, now() - 86400);
+    const by = new Map();
+    for (const r of rows) {
+      if (!by.has(r.channel_id)) by.set(r.channel_id, Array.from({ length: 24 }, () => []));
+      by.get(r.channel_id)[localNow(r.published_at).h].push(r.views);
+    }
+    const out = {};
+    for (const [chId, hours] of by) {
+      const all = hours.flat();
+      if (all.length < 30) continue;
+      const mean = all.reduce((a, b) => a + b, 0) / all.length;
+      out[chId] = hours.map((v) => (v.length >= 3 ? Math.round((v.reduce((a, b) => a + b, 0) / v.length / mean) * 100) / 100 : 1));
+    }
+    await this.db.set("hour_weights", out);
+    return Object.keys(out).length;
   }
 
   // ------------------------------------------------------------------ holat nazorati

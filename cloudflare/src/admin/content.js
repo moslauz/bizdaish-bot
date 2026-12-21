@@ -256,7 +256,8 @@ async function settingsMenu(ctx) {
     "⚙️ <b>Sozlamalar</b>", "",
     `Holat: ${db.get("paused") ? "⏸ TO'XTATILGAN" : "▶️ ishlayapti"}`,
     `AI: ${db.get("ai_enabled") ? "✅" : "❌"} (${esc(ctx.app.ai.label)})`,
-    `Interval: viloyat ${db.get("interval_region_sec")} s, umumiy ${db.get("interval_general_sec")} s`,
+    `Interval: viloyat ${db.get("interval_region_sec")} s, umumiy ${db.get("interval_general_sec")} s`
+      + (db.get("smart_hours") !== false ? " <i>(faol soatlarda tezroq, sokin soatlarda sekinroq)</i>" : ""),
     `Manbalarni tekshirish: har ${db.get("poll_interval_sec")} s`,
     `🌙 Tungi tanaffus: ${db.get("night_start")}–${db.get("night_end")}`,
     `🕌 Juma tanaffusi: ${db.get("juma_enabled") ? "✅" : "❌"} ${db.get("juma_start")}–${db.get("juma_end")}`,
@@ -270,6 +271,7 @@ async function settingsMenu(ctx) {
     [["🔘 Tugmalar", "seb"], ["🤖 AI xizmatlari", "ai"]],
     [["🤖 AI tekshiruvi: " + (db.get("ai_enabled") ? "✅" : "❌"), "tg:ai_enabled"]],
     [["⏱ Interval (viloyat)", "set:interval_region_sec"], ["⏱ Interval (umumiy)", "set:interval_general_sec"]],
+    [["⏰ Faol soatlarga moslash: " + (db.get("smart_hours") !== false ? "✅" : "❌"), "tg:smart_hours"]],
     [["🌙 Tungi tanaffus", "tm:night"], ["🕌 Juma vaqti", "tm:juma"]],
     [["🕌 Juma tanaffusi: " + (db.get("juma_enabled") ? "✅" : "❌"), "tg:juma_enabled"]],
     [["🎉 Bayramlar", "hol"], ["📡 Tekshirish oralig'i", "set:poll_interval_sec"]],
@@ -281,7 +283,7 @@ async function settingsMenu(ctx) {
 on("se", settingsMenu);
 
 const TOGGLE_BACK = { require_contact: filtersMenu, ai_region: filtersMenu, keep_original: filtersMenu, holidays_enabled: (c) => holidaysMenu(c) };
-const TOGGLES = new Set(["paused", "require_contact", "ai_region", "keep_original", "holidays_enabled", "juma_enabled", "ai_enabled"]);
+const TOGGLES = new Set(["smart_hours", "paused", "require_contact", "ai_region", "keep_original", "holidays_enabled", "juma_enabled", "ai_enabled"]);
 on("tg:", async (ctx, [key]) => {
   if (!TOGGLES.has(key)) return ctx.answer();
   if (key === "ai_enabled" && ctx.db.get("ai_enabled")) {

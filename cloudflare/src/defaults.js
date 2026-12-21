@@ -11,6 +11,7 @@ export const DEFAULT_SETTINGS = {
   "juma_start": "12:00",
   "juma_end": "13:30",
   "dup_days": 7,
+  "smart_hours": true,
   "min_text_len": 40,
   "require_contact": true,
   "ai_region": true,

@@ -10,6 +10,11 @@ import {
   seekerRegions, seekerWords, vacancyCard,
 } from "./seekers.js";
 import { Bot, kb, TgError } from "./tg.js";
+import { EMPLOYER_INPUTS, employerCallback, employerCard } from "./employer.js";
+import {
+  applyText, contactsOf, ivTypeFor, ivTypeText, IV_TYPES, logApply, OUTCOMES, resumeText, salaryByProfession, salaryOverview, similarPosts,
+  simLabel, USEFUL,
+} from "./seekextra.js";
 
 const BUTUN = { slug: "butun", name: "🌐 Butun O'zbekiston" };
 const REGION_CHOICES = [...REGIONS, BUTUN];
@@ -24,6 +29,8 @@ const HELP = [
   "• <b>👍 Mos</b> bossangiz — shu kasb bo'yicha yangi e'lonlar chiqishi bilan sizga yozaman. <b>👎 Mos emas</b> — bunday e'lonlarni ko'rsatmayman.",
   "• Istalgan so'zni yozing (masalan <code>sotuvchi</code> yoki <code>haydovchi Toshkent</code>) — oxirgi 7 kundagi barcha e'lonlardan qidiraman.",
   "• Kanalimizda chiqqan e'lonlar kanalga olib boradi, qolganlari shu yerning o'zida ochiladi.",
+  "• <b>📨 Murojaat qilish</b> — ish beruvchiga tayyor xabar (rezyumengiz bilan) yoki telefon raqami.",
+  "• <b>☰ Menyu</b>da: 💰 maoshlar, 📚 suhbatga tayyorlanish va foydali maslahatlar.",
   "• Xabarlar o'zi sozlanadi: kuniga bir nechta eng mosi darhol, qolgani kechqurun bitta ro'yxatda. Botga kirmay qo'ysangiz — kamroq yozaman.", "",
   "⚠️ Ish uchun oldindan pul so'rashsa — bu firibgarlik. Shubhali e'lon ostidagi «⚠️» tugmasini bosing.",
 ].join("\n");
@@ -186,6 +193,11 @@ async function onMessage(ctx, s, msg) {
 async function start(ctx, s, arg) {
   const st = await ctx.state();
   await ctx.setState({ list: st.list }, true);
+  // kanaldagi «E'lon berish» tugmasi: ish beruvchilar bo'limi to'g'ridan-to'g'ri
+  if (arg === "e" && ctx.db.get("employer_enabled") !== false) {
+    if (!s.src) await saveSeeker(ctx.db, ctx.userId, { src: "e" });
+    return employerCard(ctx);
+  }
   let pending = null;
   const patch = {};
   const v = /^v(\d+)$/.exec(arg);
@@ -273,7 +285,7 @@ async function makeList(ctx, s, spec) {
     const q = parseQuery(spec.q);
     return buildList(ctx.db, { regions: q.regions.length ? q.regions : regs, words: q.words });
   }
-  if (spec.kind === "one") return spec.ids;
+  if (spec.kind === "one" || spec.kind === "sim") return spec.ids;
   return buildList(ctx.db, { regions: regs, likes: seekerWords(s), dislikes: seekerDislikes(s) });
 }
 
@@ -284,6 +296,7 @@ function listLabel(s, L) {
     return `🔎 ${L.q.slice(0, 40)} · ${where}`;
   }
   if (L.kind === "one") return "";
+  if (L.kind === "sim") return "🔁 o'xshash vakansiyalar";
   return L.all ? "Butun O'zbekiston" : regionLabel(s);
 }
 
@@ -444,6 +457,7 @@ function helpCard(ctx) {
 // ------------------------------------------------------------------ tugmalar
 async function onCallback(ctx, s, data) {
   const [key, ...args] = data.split(":");
+  if (await employerCallback(ctx, s, key, args)) return;
   switch (key) {
     case "noop": return ctx.answer();
     case "r1": {
@@ -574,12 +588,136 @@ async function onCallback(ctx, s, data) {
       await saveSeeker(ctx.db, ctx.userId, patch);
       return settingsCard(ctx, s, "✅ Kasbingiz qiziqishlarga qo'shildi.");
     }
+    // ---- menyu
+    case "mn": return menuCard(ctx, s);
+    // ---- murojaat
+    case "ap": return applyCard(ctx, s, Number(args[0]));
+    case "ao": return applyOutcome(ctx, s, args[0], Number(args[1]));
+    case "nt0":
+      s.active = 0;
+      await saveSeeker(ctx.db, ctx.userId, { active: 0 });
+      return ctx.card("🔕 Xabarlar to'xtatildi. Yana ish kerak bo'lsa — ⚙️ Sozlamalardan yoqasiz.\n\nYangi ishingiz muborak bo'lsin! 🤲", kb([[["⚙️ Sozlamalar", "st"]]]));
+    case "sim": return openSimilar(ctx, s, Number(args[0]));
+    // ---- maoshlar
+    case "mx": {
+      const o = await salaryOverview(ctx.db, s);
+      return ctx.card(o.text, kb([[["🔎 Kasb bo'yicha", "mxq"]], [["⬅️ Menyu", "mn"]]]));
+    }
+    case "mxq":
+      await ctx.setState({ action: "mx_q" });
+      return ctx.card("💰 Qaysi kasbning maoshini bilmoqchisiz? Nomini yozing, masalan: <code>oshpaz</code>", kb([[["⬅️ Orqaga", "mx"]]]));
+    // ---- foydali
+    case "fy": return usefulCard(ctx, s);
+    case "fyk": return ctx.card(USEFUL[args[0]] || "—", kb([...(args[0] === "iv" ? [[["🎯 Kasbim bo'yicha savollar", "ivt"]]] : []),
+      ...(args[0] === "cv" ? [[["📄 Rezyumemni tayyor matn qilib olish", "rzt"]]] : []), [["⬅️ Foydali", "fy"]]]));
+    case "ivt": {
+      const r = s.resume ? JSON.parse(s.resume) : null;
+      const t = IV_TYPES.find((x) => x.id === args[0]) || ivTypeFor(r?.prof || seekerWords(s).join(" "));
+      if (t) return ctx.card(ivTypeText(t), kb([[["🔁 Boshqa kasb turi", "ivl"]], [["⬅️ Foydali", "fy"]]]));
+      return ctx.card("🎯 Kasb turini tanlang:", kb([...IV_TYPES.map((x) => [[x.name, `ivt:${x.id}`]]), [["⬅️ Foydali", "fy"]]]));
+    }
+    case "ivl": return ctx.card("🎯 Kasb turini tanlang:", kb([...IV_TYPES.map((x) => [[x.name, `ivt:${x.id}`]]), [["⬅️ Foydali", "fy"]]]));
+    case "rzt": {
+      const t = resumeText(s);
+      if (!t) return ctx.card("📄 Avval rezyumeni to'ldiring — 1 daqiqa.", kb([[["✍️ To'ldirish", "rz"]], [["⬅️ Foydali", "fy"]]]));
+      await ctx.answer("Pastdagi xabarni ish beruvchiga uzating (Forward)");
+      await ctx.reply(esc(t));
+      return;
+    }
     default: return ctx.answer();
   }
 }
 
+// ------------------------------------------------------------------ menyu, murojaat, foydali
+async function menuCard(ctx, s) {
+  await ctx.setState({ action: null });
+  const rows = [[["📋 Vakansiyalar", "fd"], ["🔎 Qidirish", "s"]], [["💰 Maoshlar", "mx"], ["📚 Foydali", "fy"]],
+    [["📄 Rezyume", "rz0"], ["⚙️ Sozlamalar", "st"]]];
+  if (ctx.db.get("employer_enabled") !== false) rows.push([["🏢 Ish beruvchilar uchun", "em"]]);
+  rows.push([["ℹ️ Yordam", "hp"]]);
+  return ctx.card("☰ <b>Menyu</b>", kb(rows));
+}
+
+async function applyCard(ctx, s, postId) {
+  const post = await ctx.db.one("SELECT * FROM posts WHERE id=? AND data_json IS NOT NULL", postId);
+  if (!post) return ctx.answer("Vakansiya topilmadi", true);
+  if (post.status === "closed") return ctx.answer("Bu vakansiya yopilgan", true);
+  const d = JSON.parse(post.data_json);
+  const c = contactsOf(d);
+  await logApply(ctx.db, ctx.userId, postId);
+  const msg = applyText(s, d);
+  const rows = c.users.map((u) => [[`✍️ @${u} ga yozish`, `https://t.me/${u}?text=${encodeURIComponent(msg)}`]]);
+  const lines = [`📨 <b>Murojaat — ${esc(String(d.title || d.profession || "vakansiya").slice(0, 80))}</b>`, ""];
+  if (c.users.length) lines.push("1️⃣ Pastdagi tugmani bosing — tayyor xabar bilan yozish oynasi ochiladi.");
+  if (c.phones.length) lines.push(`${c.users.length ? "2️⃣" : "1️⃣"} Qo'ng'iroq qiling: ${c.phones.map((p) => `<code>${esc(p)}</code>`).join(", ")}`,
+    "   «Bizda ish kanalidan ko'rdim» deb ayting.");
+  lines.push("", "✉️ <b>Tayyor xabar</b> (bosib nusxa oling):", `<code>${esc(msg)}</code>`);
+  if (!s.resume) {
+    lines.push("", "💡 Rezyume to'ldirsangiz, u xabarga o'zi qo'shiladi va javob olish ehtimoli oshadi.");
+    rows.push([["📄 Rezyume to'ldirish", "rz"]]);
+  }
+  lines.push("", "🗣 Suhbatga tayyorlanish bo'yicha maslahatlar — «📚 Foydali» bo'limida.");
+  rows.push([["🗣 Suhbatga tayyorlanish", "fyk:iv"]], [["⬅️ Vakansiyaga qaytish", "bk"]]);
+  return ctx.card(lines.join("\n"), kb(rows));
+}
+
+async function applyOutcome(ctx, s, code, postId) {
+  if (!OUTCOMES[code]) return ctx.answer();
+  const r = await ctx.db.run("UPDATE seek_apply SET outcome=?, outcome_at=? WHERE user_id=? AND post_id=?", code, now(), ctx.userId, postId);
+  if (!r.changes) return ctx.answer();
+  // bog'lanib bo'lmayotgan vakansiya: 2 kishidan keyin adminga (faqat ogohlantirish — post o'chirilmaydi)
+  if (code === "n") {
+    const c = await ctx.db.one("SELECT COUNT(*) AS c FROM seek_apply WHERE post_id=? AND outcome='n'", postId);
+    if (c.c === 2) {
+      const p = await ctx.db.one("SELECT json_extract(data_json,'$.title') AS title, region FROM posts WHERE id=?", postId);
+      const markup = kb([[["🗑 Kanallardan olib tashlash", `cmp:rm:${postId}`]], [["✅ Hammasi joyida", `cmp:ok:${postId}`]]]);
+      for (const id of ctx.app.admins()) {
+        try { await ctx.app.bot.send(id, `📵 <b>2 ta ish izlovchi bog'lana olmadi</b> — post #${postId}\n💼 ${esc(p?.title || "")} · ${esc(rname(p?.region))}\n<i>Vakansiya yopilgan yoki raqam noto'g'ri bo'lishi mumkin.</i>`, { reply_markup: markup }); } catch { /* */ }
+      }
+    }
+  }
+  if (code === "h") {
+    return ctx.bot.call("editMessageText", { chat_id: ctx.userId, message_id: ctx.msg.message_id, parse_mode: "HTML",
+      text: "🎉 <b>Tabriklaymiz!</b> Yangi ishingiz muborak bo'lsin!\n\nYangi vakansiyalar haqidagi xabarlarni to'xtataymi?",
+      reply_markup: kb([[["🔕 Ha, to'xtat", "nt0"]], [["🔔 Yo'q, davom etsin", "fd"]]]) }).catch(() => {});
+  }
+  const text = code === "w" ? "⏳ Tushunarli. Ish beruvchiga o'zingiz yana bir bor qo'ng'iroq qilib ko'ring — bu qiziqishingizni ko'rsatadi."
+    : code === "r" ? "💪 Taslim bo'lmang — har bir suhbat tajriba. Mana shunga o'xshash boshqa vakansiyalar:"
+      : "📵 Rahmat, xabar berganingiz uchun — biz tekshiramiz. Mana boshqa vakansiyalar:";
+  await ctx.bot.call("editMessageText", { chat_id: ctx.userId, message_id: ctx.msg.message_id, text, parse_mode: "HTML",
+    reply_markup: kb([[["🔁 O'xshash vakansiyalar", `sim:${postId}`]], [["📋 Barcha vakansiyalar", "fd"]]]) }).catch(() => {});
+}
+
+async function openSimilar(ctx, s, postId) {
+  const post = await ctx.db.one("SELECT * FROM posts WHERE id=? AND data_json IS NOT NULL", postId);
+  if (!post) return openFeed(ctx, s);
+  const sims = await similarPosts(ctx.db, post, JSON.parse(post.data_json), seekerRegions(s), Number(ctx.db.get("usd_rate")) || 12800, 30);
+  if (!sims.length) return openFeed(ctx, s, { note: "🔁 Hozircha shu kasbda boshqa ochiq vakansiya yo'q. Mana barcha vakansiyalar:" });
+  const L = { kind: "sim", ids: sims.map((x) => [x.r.id, ""]), i: 0, at: now() };
+  await ctx.setState({ list: L });
+  return showAt(ctx, s, 0, `🔁 <b>Shunga o'xshash ${sims.length} ta ochiq vakansiya</b> (maoshi yuqorilari birinchi)`);
+}
+
+async function usefulCard(ctx, s) {
+  await ctx.setState({ action: null });
+  return ctx.card(["📚 <b>Foydali</b>", "", "Ish topish va ishga kirishda yordam beradigan qisqa qo'llanmalar."].join("\n"),
+    kb([[["🗣 Suhbatga tayyorlanish", "fyk:iv"]], [["🎯 Kasbim bo'yicha savollar", "ivt"]], [["📄 Yaxshi rezyume", "fyk:cv"]],
+      [["🛡 Firibgarlikdan saqlanish", "fyk:sc"]], [["⚖️ Huquqlaringiz", "fyk:lw"]], [["💰 Maoshlar", "mx"]], [["⬅️ Menyu", "mn"]]]));
+}
+
 // ------------------------------------------------------------------ matn kiritish (rezyume)
 const INPUTS = {
+  ...EMPLOYER_INPUTS,
+  mx_q: async (ctx, s, msg) => {
+    await ctx.setState({ action: null });
+    const t = await salaryByProfession(ctx.db, String(msg.text || ""));
+    if (!t) {
+      await ctx.setState({ action: "mx_q" });
+      return ctx.card(`💰 «${esc(String(msg.text || "").slice(0, 40))}» bo'yicha maosh ma'lumoti hali yetarli emas. Boshqa nom bilan yozib ko'ring (masalan <code>sotuvchi</code>).`,
+        kb([[["⬅️ Maoshlar", "mx"]]]));
+    }
+    return ctx.card(t, kb([[["🔎 Boshqa kasb", "mxq"], ["⬅️ Maoshlar", "mx"]], [["📋 Vakansiyalar", "fd"]]]));
+  },
   rz_prof: async (ctx, s, msg, st) => {
     const v = String(msg.text || "").trim();
     if (v.length < 3 || v.length > 80) return ctx.card("📄 <b>Rezyume · 1/5</b>\n💼 3–80 belgi yozing. Masalan: <code>sotuvchi-konsultant</code>", kb([[["❌ Bekor qilish", "rz0"]]]));

@@ -8,6 +8,7 @@ import { inWindow, localDayStart, localNow, postLink } from "./publisher.js";
 import { detectRegions, REGION_BY_SLUG, REGIONS, rname } from "./regions.js";
 import { norm, searchText, stem } from "./stext.js";
 import { Bot, kb, TgError } from "./tg.js";
+import { contactsOf, OUTCOMES, salaryLine, similarPosts, simLabel } from "./seekextra.js";
 
 export { norm, searchText, stem };
 
@@ -172,21 +173,29 @@ export async function vacancyCard(app, post, seeker, { mode = "notif", pos = 0, 
     lines.push(`📍 ${esc(String(d.location || rname(post.region)).slice(0, 80))}`);
     if (d.employer) lines.push(`🏢 ${esc(String(d.employer).slice(0, 80))}`);
     if (d.schedule) lines.push(`🕘 ${esc(String(d.schedule).slice(0, 80))}`);
+    if (!closed) {
+      const sl = await salaryLine(app, post, d).catch(() => "");
+      if (sl) lines.push(sl);
+    }
     lines.push(`🕒 ${ago(post.created_at)}`);
     if (!closed) lines.push("", "👇 To'liq ma'lumot va aloqa — kanalimizda.");
     text = lines.join("\n") + footer;
   } else {
-    text = `🕒 ${ago(post.created_at)}\n\n` + fullText(db, post, d, false, footer.length + 120) + footer;
+    const sl = await salaryLine(app, post, d).catch(() => "");
+    text = `🕒 ${ago(post.created_at)}${sl ? "\n" + sl : ""}\n\n` + fullText(db, post, d, false, footer.length + 120 + sl.length) + footer;
   }
   if (mode === "closed") return { text, markup: undefined, link: !!link };
   const rows = [];
   if (link && !closed) rows.push([["👁 Kanalda ko'rish", link.url]]);
+  const c = contactsOf(d);
+  if (!closed && (c.users.length || c.phones.length)) rows.push([["📨 Murojaat qilish", `ap:${post.id}`]]);
+  if (closed) rows.push([["🔁 O'xshash ochiq vakansiyalar", `sim:${post.id}`]]);
   const share = shareUrl(db.get("seeker_username"), post, d);
   const rate = [["👍 Mos", `l:${post.id}`], ["👎 Mos emas", `x:${post.id}`]];
   if (mode === "list") {
     if (!closed) rows.push(share ? [...rate, ["📤 Ulashish", share]] : rate);
     rows.push([[pos > 0 ? "⬅️" : "·", pos > 0 ? `n:${pos - 1}` : "noop"], [`${pos + 1}/${total} 🔄`, "rf"], [pos + 1 < total ? "➡️" : "·", pos + 1 < total ? `n:${pos + 1}` : "noop"]]);
-    rows.push([["🔎 Qidirish", "s"], ["⚙️ Sozlamalar", "st"], ["⚠️", `sh:${post.id}`]]);
+    rows.push([["🔎 Qidirish", "s"], ["☰ Menyu", "mn"], ["⚠️", `sh:${post.id}`]]);
   } else {
     if (!closed) rows.push(rate);
     rows.push([["📋 Boshqa vakansiyalar", "fd"], ["⚠️ Shikoyat", `sh:${post.id}`]]);
@@ -413,14 +422,38 @@ export class Seekers {
     const rows = await this.db.all(`SELECT m.user_id, m.post_id, m.msg_id FROM seek_match m JOIN posts p ON p.id=m.post_id
       WHERE m.sent=1 AND m.msg_id IS NOT NULL AND m.closed_done=0 AND p.status='closed' LIMIT ?`, limit);
     let n = 0;
+    const usd = Number(this.db.get("usd_rate")) || 12800;
     for (const r of rows) {
       const post = await this.db.one("SELECT * FROM posts WHERE id=?", r.post_id);
       const m = await vacancyCard(this.app, post, null, { mode: "closed" });
+      // yopilgan vakansiya o'rniga — shu kasbdagi ochiq vakansiyalar (foydalanuvchi viloyatida)
+      const s = await getSeeker(this.db, r.user_id);
+      const sims = s ? await similarPosts(this.db, post, JSON.parse(post.data_json), seekerRegions(s), usd, 3) : [];
+      const text = sims.length ? m.text + "\n\n🔁 <b>Shunga o'xshash ochiq vakansiyalar:</b>" : m.text;
+      const markup = sims.length ? kb([...sims.map((x) => [[simLabel(x), `v:${x.r.id}`]]), [["📋 Boshqa vakansiyalar", "fd"]]]) : undefined;
       try {
-        await this.bot.call("editMessageText", { chat_id: r.user_id, message_id: r.msg_id, text: m.text, parse_mode: "HTML", link_preview_options: { is_disabled: true } });
+        await this.bot.call("editMessageText", { chat_id: r.user_id, message_id: r.msg_id, text, parse_mode: "HTML", reply_markup: markup, link_preview_options: { is_disabled: true } });
         n++;
       } catch { /* xabar o'chirilgan yoki juda eski */ }
       await this.db.run("UPDATE seek_match SET closed_done=1 WHERE user_id=? AND post_id=?", r.user_id, r.post_id);
+    }
+    return n;
+  }
+
+  /** Murojaatdan 3 kun o'tgach natijani so'rash (har kishiga bir vaqtda bittadan, kunduzi). */
+  async followUps(limit = 3) {
+    if (inWindow(localNow().hm, this.db.get("night_start"), this.db.get("night_end"))) return 0;
+    const rows = await this.db.all(`SELECT a.user_id, a.post_id FROM seek_apply a JOIN seekers s ON s.user_id=a.user_id
+      WHERE a.asked=0 AND a.at<? AND a.at>=? AND s.blocked=0 GROUP BY a.user_id LIMIT ?`, now() - 3 * 86400, now() - 10 * 86400, limit);
+    let n = 0;
+    for (const r of rows) {
+      await this.db.run("UPDATE seek_apply SET asked=1 WHERE user_id=?  AND asked=0 AND at<?", r.user_id, now() - 3 * 86400);
+      const p = await this.db.one("SELECT json_extract(data_json,'$.title') AS title, profession FROM posts WHERE id=?", r.post_id);
+      if (!p) continue;
+      const name = esc(String(p.title || p.profession || "vakansiya").slice(0, 80));
+      const res = await this.sendSafe(r.user_id, `📨 Bir necha kun oldin <b>«${name}»</b> vakansiyasiga murojaat qilgandingiz.\nNatija qanday bo'ldi?`,
+        kb(Object.entries(OUTCOMES).map(([k, t]) => [[t, `ao:${k}:${r.post_id}`]])));
+      if (res) n++;
     }
     return n;
   }
@@ -435,6 +468,12 @@ export class Seekers {
       out.instant = await this.sendInstant(budget);
       out.daily = await this.sendDaily(Math.max(2, Math.floor(budget / 3)));
       out.closed = await this.markClosed(3);
+      out.followup = await this.followUps(3);
+      if (this.db.get("employer_enabled") !== false) {
+        const { employerTick } = await import("./employer.js");
+        const e = await employerTick(this.app, this.bot, 10);
+        if (e.notified || e.pushed) out.emp = e;
+      }
     } catch (e) {
       if (!(e instanceof TgError && e.retryAfter)) throw e;
     }

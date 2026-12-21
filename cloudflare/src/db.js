@@ -167,6 +167,25 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS post_phones (phone TEXT NOT NULL, post_id INTEGER NOT NULL, created_at INTEGER NOT NULL,
     PRIMARY KEY (phone, post_id)) WITHOUT ROWID`,
   `CREATE INDEX IF NOT EXISTS post_phones_time ON post_phones(created_at)`,
+  // ish izlovchi murojaatlari (natijasi 3 kundan keyin so'raladi)
+  `CREATE TABLE IF NOT EXISTS seek_apply (user_id INTEGER NOT NULL, post_id INTEGER NOT NULL, at INTEGER NOT NULL,
+    asked INTEGER NOT NULL DEFAULT 0, outcome TEXT, outcome_at INTEGER, PRIMARY KEY (user_id, post_id))`,
+  `CREATE INDEX IF NOT EXISTS seek_apply_ask ON seek_apply(asked, at)`,
+  `CREATE INDEX IF NOT EXISTS seek_apply_post ON seek_apply(post_id)`,
+  // ish beruvchilar, ularning e'lonlari va pullik xizmat buyurtmalari
+  `CREATE TABLE IF NOT EXISTS employers (user_id INTEGER PRIMARY KEY, company TEXT, verified INTEGER NOT NULL DEFAULT 0, brand_until INTEGER,
+    quota_jobs INTEGER NOT NULL DEFAULT 0, quota_pins INTEGER NOT NULL DEFAULT 0, reminded INTEGER, created_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS emp_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, region TEXT NOT NULL, text TEXT NOT NULL,
+    post_id INTEGER, status TEXT NOT NULL, reason TEXT, notified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS emp_jobs_user ON emp_jobs(user_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS emp_jobs_st ON emp_jobs(status, notified)`,
+  `CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, kind TEXT NOT NULL, job_id INTEGER,
+    price INTEGER NOT NULL, status TEXT NOT NULL, receipt TEXT, cursor INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0,
+    unpin_at INTEGER, created_at INTEGER NOT NULL, paid_at INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS orders_st ON orders(status)`,
+  // kasb × viloyat maosh statistikasi (kuniga bir marta qayta hisoblanadi)
+  `CREATE TABLE IF NOT EXISTS salary_stats (key TEXT NOT NULL, region TEXT NOT NULL, name TEXT, n INTEGER NOT NULL,
+    p25 INTEGER, med INTEGER, p75 INTEGER, at INTEGER, PRIMARY KEY (key, region))`,
 ];
 
 // Scheduler (Durable Object) ichida sozlamalar va so'z ro'yxatlari qisqa muddat xotirada saqlanadi.
