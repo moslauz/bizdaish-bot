@@ -10,6 +10,7 @@ import { fetchChannel } from "./tme.js";
 import { kqSync } from "./kqsync.js";
 import { channelDigest } from "./seekers.js";
 import { searchText } from "./stext.js";
+import { budgetOf, fmtK, utcDay } from "./usage.js";
 
 export const HOLIDAYS = {
   ramazon_boshi: ["Ramazon oyining boshlanishi", 9, 1],
@@ -88,6 +89,7 @@ export class Jobs {
       ["learn", 3 * 3600, () => this.learner?.maintain()],
       ["digest", 300, () => this.channelDigests()],
       ["stext", 120, () => this.backfillSearch()],
+      ["phones", 60, () => this.backfillPhones()],
     ];
     for (const [name, every, fn] of steps) {
       if (this.left < 5) break;
@@ -357,6 +359,27 @@ export class Jobs {
   }
 
   /** Ertalabki hisobot (report_time, standart 08:00): kechagi kun bo'yicha. */
+  /** Kechagi (UTC kun) baza o'qishlari: ikkala bot, byudjetga nisbatan. */
+  async usageLine() {
+    const day = utcDay(Date.now() - 86400_000);
+    const pct = (a, b) => `${Math.round((a / b) * 100)}%`;
+    const lines = [];
+    const me = await this.db.one("SELECT reads FROM usage WHERE day=?", day);
+    if (me) lines.push(`• Bizda ish: ${fmtK(me.reads)} / ${fmtK(budgetOf(this.db))} (${pct(me.reads, budgetOf(this.db))})`);
+    const key = this.db.get("kq_key");
+    if (this.kq && key) {
+      try {
+        const r = await this.kq.fetch("https://kanalqidiruv/api/usage?day=" + day, { headers: { "X-Key": key } });
+        if (r.ok) {
+          const d = await r.json();
+          if (d.reads != null) lines.push(`• Kanal qidiruv: ${fmtK(d.reads)} / ${fmtK(d.budget)} (${pct(d.reads, d.budget)})`);
+        }
+      } catch { /* kanal qidiruv javob bermadi */ }
+    }
+    if (!lines.length) return "";
+    return "🗄 <b>Baza o'qishlari (kecha):</b>\n" + lines.join("\n") + "\n<i>Akkaunt limiti kuniga 5 mln (boshqa loyihalar bilan umumiy).</i>";
+  }
+
   async dailyReport() {
     if (!(await this.dueDaily("report", this.db.get("report_time")))) return;
     await this.doneDaily("report");
@@ -390,6 +413,8 @@ export class Jobs {
         return `• ${esc(p.name)}: ${errRecent ? "⚠️ " + esc(String(p.last_error || "").slice(0, 80)) : okRecent ? "✅ ishlayapti" : "— kecha ishlatilmadi"}`;
       }).join("\n");
     }
+    const us = await this.usageLine();
+    if (us) text += "\n\n" + us;
     // o'z kanallarimiz obunachilari
     const sk = await this.seekerStats(since, today);
     if (sk) text += "\n\n" + sk;
@@ -501,9 +526,25 @@ export class Jobs {
       ["DELETE FROM seek_fsm WHERE at<?", now() - 3 * 86400],
       ["DELETE FROM seek_match WHERE at<?", now() - 14 * 86400],
       ["DELETE FROM complaints WHERE at<?", now() - 60 * 86400],
+      ["DELETE FROM post_phones WHERE created_at<?", now() - (Number(this.db.get("dup_days")) + 1) * 86400],
+      ["DELETE FROM usage WHERE day<?", new Date(Date.now() - 40 * 86400_000).toISOString().slice(0, 10)],
       // o'rganish misollari: oxirgi 20 000 tasi saqlanadi
       ["DELETE FROM ml_examples WHERE created_at < (SELECT MIN(created_at) FROM (SELECT created_at FROM ml_examples ORDER BY created_at DESC LIMIT 20000))"],
     ]);
+  }
+
+  /** Bir martalik: mavjud postlarning telefonlarini post_phones jadvaliga ko'chirish (oxirgi dup_days kun). */
+  async backfillPhones() {
+    if (this.db.get("phones_ready")) return;
+    const since = now() - (Number(this.db.get("dup_days")) + 1) * 86400;
+    const from = Number(this.db.get("phones_bf_id")) || 0;
+    const rows = await this.db.all(
+      "SELECT id, phones_key, created_at FROM posts WHERE id>? AND created_at>=? AND phones_key IS NOT NULL AND phones_key<>'' ORDER BY id LIMIT 400", from, since);
+    const stmts = [];
+    for (const r of rows) for (const ph of r.phones_key.split(",")) if (ph) stmts.push(["INSERT OR IGNORE INTO post_phones(phone, post_id, created_at) VALUES(?,?,?)", ph, r.id, r.created_at]);
+    if (stmts.length) await this.db.batch(stmts);
+    if (rows.length < 400) await this.db.set("phones_ready", true);
+    else await this.db.set("phones_bf_id", rows[rows.length - 1].id);
   }
 
   // ------------------------------------------------------------------ ko'rishlar soni (ochiq kanallarimiz)
@@ -540,7 +581,7 @@ export class Jobs {
     const active = s.total || 0;
     if (active >= 5 && lt.h >= 10 && lt.h < 22) {
       const last = await this.db.one("SELECT MAX(ts) AS t FROM events WHERE kind='received'");
-      const lastOk = await this.db.one("SELECT MAX(last_ok_at) AS t FROM sources WHERE active=1");
+      const lastOk = await this.db.one("SELECT MAX(last_ok_at) AS t FROM sources INDEXED BY sources_ok_at WHERE active=1");
       if (!last.t || now() - last.t > 3 * 3600) {
         const why = !lastOk.t || now() - lastOk.t > 1800 ? "manbalar o'qilmayapti (t.me bilan aloqa yoki cheklov)" : "manbalar o'qilyapti, lekin yangi post yo'q";
         await this.notify(`🚨 <b>3 soatdan beri birorta yangi post kelmadi.</b>\nSabab: ${why}.\nManbalar: ${active} ta faol.`, "no_posts", 3 * 3600);

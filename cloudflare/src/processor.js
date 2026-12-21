@@ -194,9 +194,15 @@ export class Processor {
   /** Telefon bo'yicha so'nggi postlar. Kanal reklamasi raqami (turli kasblarda uchraydi) hisobga olinmaydi. */
   async postsByPhone(postId, phone) {
     const since = now() - Number(this.db.get("dup_days")) * 86400;
-    const rows = await this.db.all(
-      "SELECT raw_text, profession FROM posts WHERE id<>? AND created_at>=? AND status IN ('processing','queued','published','closed','unrouted') "
-      + "AND phones_key LIKE ? ORDER BY id DESC LIMIT 30", postId, since, `%${phone}%`);
+    const d = F.digitsOf(phone);
+    // telefon jadvali to'ldirilgach — aniq qidiruv (LIKE '%..%' butun jadvalni o'qiydi)
+    const rows = d.length === 9 && this.db.get("phones_ready")
+      ? await this.db.all(
+        "SELECT p.raw_text, p.profession FROM post_phones pp JOIN posts p ON p.id=pp.post_id WHERE pp.phone=? AND pp.created_at>=? AND pp.post_id<>? "
+        + "AND p.status IN ('processing','queued','published','closed','unrouted') ORDER BY pp.post_id DESC LIMIT 30", d, since, postId)
+      : await this.db.all(
+        "SELECT raw_text, profession FROM posts WHERE id<>? AND created_at>=? AND status IN ('processing','queued','published','closed','unrouted') "
+        + "AND phones_key LIKE ? ORDER BY id DESC LIMIT 30", postId, since, `%${phone}%`);
     const profs = new Set(rows.map((r) => profKey(r.profession)).filter(Boolean));
     return profs.size >= 3 ? [] : rows;
   }
@@ -295,6 +301,9 @@ export class Processor {
     const pkey = F.phonesKey(phones);
     const fkey = F.titleKey(F.firstLine(text));
     await this.db.run("UPDATE posts SET text_hash=?, phones_key=?, title_key=? WHERE id=?", thash, pkey, fkey, post.id);
+    if (pkey) {
+      await this.db.batch(pkey.split(",").map((ph) => ["INSERT OR IGNORE INTO post_phones(phone, post_id, created_at) VALUES(?,?,?)", ph, post.id, post.created_at || now()]));
+    }
     if (await this.isDuplicate(post.id, thash, pkey, fkey)) { await this.reject(post, "duplicate"); return null; }
     // matni sal o'zgartirilgan qayta e'lon (AI'ga yubormasdan, limitni tejaydi)
     if (await this.similarDuplicate(post.id, text, phones)) { await this.reject(post, "duplicate", "o'xshash matn, bir xil telefon"); return null; }

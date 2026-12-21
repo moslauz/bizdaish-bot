@@ -1,5 +1,7 @@
 // Worker kirish nuqtasi: Telegram webhook, boshqaruv navbati, taymer.
 import { ensureWebhook, makeApp, webhookSecret } from "./app.js";
+import { DB } from "./db.js";
+import { LIMIT_TEXT_ADMIN, LIMIT_TEXT_USER, isLimitErr, limitReply } from "./usage.js";
 import { handleUpdate } from "./admin/router.js";
 import { SAMPLE_VACANCY } from "./ai.js";
 import { fetchChannel } from "./tme.js";
@@ -72,22 +74,40 @@ export default {
       if (req.headers.get("X-Telegram-Bot-Api-Secret-Token") !== secret) return new Response("forbidden", { status: 403 });
       let update;
       try { update = await req.json(); } catch { return new Response("bad", { status: 400 }); }
-      const app = await makeApp(env);
+      let app;
       try {
+        app = await makeApp(env);
         await handleUpdate(app, update);
       } catch (e) {
         console.error("update", e);
+        if (!app && !isLimitErr(e)) throw e;
+        if (isLimitErr(e)) ctx.waitUntil(limitReply(env.BOT_TOKEN, update, LIMIT_TEXT_ADMIN));
       }
+      if (app) ctx.waitUntil(app.db.flushUsage().catch(() => {}));
       ctx.waitUntil(sched(env).fetch("https://do/kick").catch(() => {}));
       return new Response("ok");
     }
     if (url.pathname === "/seeker" && req.method === "POST") {
-      const app = await makeApp(env);
-      const token = app.db.get("seeker_token");
-      if (!token || req.headers.get("X-Telegram-Bot-Api-Secret-Token") !== (await seekerSecret(token))) return new Response("forbidden", { status: 403 });
+      let app = null;
+      try { app = await makeApp(env); } catch (e) {
+        // baza yopiq: shu jarayonda oxirgi o'qilgan sozlamalardan token olinadi
+        if (!isLimitErr(e)) throw e;
+      }
+      const token = app ? app.db.get("seeker_token") : DB.last?.seeker_token;
+      if (!token || req.headers.get("X-Telegram-Bot-Api-Secret-Token") !== (await seekerSecret(token))) {
+        return new Response(app ? "forbidden" : "ok", { status: app ? 403 : 200 });
+      }
       let update;
       try { update = await req.json(); } catch { return new Response("bad", { status: 400 }); }
-      try { await handleSeekerUpdate(app, update); } catch (e) { console.error("seeker", e); }
+      if (!app) {
+        ctx.waitUntil(limitReply(token, update, LIMIT_TEXT_USER));
+        return new Response("ok");
+      }
+      try { await handleSeekerUpdate(app, update); } catch (e) {
+        console.error("seeker", e);
+        if (isLimitErr(e)) ctx.waitUntil(limitReply(token, update, LIMIT_TEXT_USER));
+      }
+      ctx.waitUntil(app.db.flushUsage().catch(() => {}));
       return new Response("ok");
     }
     if (url.pathname === "/") return new Response("Bizda ish bot ishlayapti ✅", { headers: { "content-type": "text/plain; charset=utf-8" } });

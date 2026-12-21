@@ -118,7 +118,7 @@ export class Poller {
     if (now() < (this.db.get("tme_backoff_until") || 0)) return 0;
     const since = now() - TRACK_HOURS * 3600;
     // D1 o'qishlarini tejash: avval vaqti kelgan manbalar, keyin har biri uchun bitta post indeks bo'yicha tekshiriladi
-    const cand = await this.db.all("SELECT s.* FROM sources s WHERE s.active=1 AND s.error IS NULL AND s.next_check_at<=? ORDER BY s.next_check_at LIMIT ?",
+    const cand = await this.db.all("SELECT s.* FROM sources s INDEXED BY sources_check_ok WHERE s.active=1 AND s.error IS NULL AND s.next_check_at<=? ORDER BY s.next_check_at LIMIT ?",
       now(), limit * 4);
     const rows = [];
     for (const c of cand) {

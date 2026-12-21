@@ -10,8 +10,9 @@ import { Publisher } from "./publisher.js";
 import { Seekers } from "./seekers.js";
 import { ensureSeekerWebhook } from "./seekersetup.js";
 import { Bot } from "./tg.js";
+import { budgetOf, fmtK, isLimitErr, usageLevel, utcDay } from "./usage.js";
 
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 export const ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member", "chat_member"];
 
 export async function sha256hex(s) {
@@ -24,11 +25,12 @@ export async function webhookSecret(token) {
   return (await sha256hex("bizdaish-webhook:" + token)).slice(0, 48);
 }
 
-export async function makeApp(env, { fetchImpl = fetch } = {}) {
-  const db = new DB(env.DB);
+export async function makeApp(env, { fetchImpl = fetch, cacheMs = 0 } = {}) {
+  const db = new DB(env.DB, { cacheMs });
   try {
     await db.load();
-  } catch {
+  } catch (e) {
+    if (isLimitErr(e)) throw e;
     await db.migrate();
     db.settings = null;
     await db.load();
@@ -104,10 +106,18 @@ export async function step(app, n) {
     out.errors.push("BOT_TOKEN yo'q");
     return out;
   }
+  const { db } = app;
+  // baza o'qishlari: 60% — ogohlantirish, 80% — tejamkor rejim (00:00 UTC da o'zi oddiy rejimga qaytadi)
+  const u = app.usage && app.usage.day === utcDay() ? app.usage.reads : 0;
+  const lvl = usageLevel(u, budgetOf(db));
+  if (lvl) {
+    out.lvl = lvl;
+    await run("usage", () => usageWarn(app, u, lvl));
+  }
+  const eco = lvl >= 2;
   await run("webhook", async () => (await ensureWebhook(app))?.ok ?? null);
   await run("published", () => app.publisher.tick(6));
-  const { db } = app;
-  if (out.phase !== 2 && db.get("seeker_token")) {
+  if (out.phase !== 2 && db.get("seeker_token") && (!eco || out.phase === 0)) {
     await run("seekers", async () => {
       if (out.phase === 0) await ensureSeekerWebhook(app);
       return new Seekers(app).tick(10);
@@ -118,11 +128,30 @@ export async function step(app, n) {
   } else if (out.phase === 1) {
     await run("processed", () => app.processor.processPending(Number(db.get("process_batch")) || 10));
   } else {
-    await run("checked", () => app.poller.checkChanges(2));
+    // tejamkor rejimda: tahrir/o'chirish tekshiruvi to'xtaydi, rejali ishlar 15 daqiqada bir
+    if (!eco) await run("checked", () => app.poller.checkChanges(2));
     app.jobs.used = app.poller.requests;
-    await run("jobs", () => app.jobs.run());
+    if (!eco || n % 45 === 2) await run("jobs", () => app.jobs.run());
   }
   out.tg_calls = app.bot.calls;
   out.tme = app.poller.requests;
   return out;
+}
+
+/** Kuniga bir marta har bosqich uchun adminga xabar. */
+async function usageWarn(app, reads, lvl) {
+  const { db } = app;
+  const key = `${utcDay()}:${lvl}`;
+  const prev = String(db.get("usage_warned") || "");
+  if (prev >= key) return false;
+  await db.set("usage_warned", key);
+  const b = budgetOf(db);
+  const pct = Math.round((reads / b) * 100);
+  const text = lvl >= 2
+    ? `🟠 <b>Tejamkor rejim yoqildi.</b> Bugun baza o'qishlari ${pct}% ga yetdi (${fmtK(reads)} / ${fmtK(b)}).\n`
+      + "Postlar chiqishda davom etadi; tahrir/o'chirish tekshiruvi to'xtatildi, rejali ishlar siyraklashdi. "
+      + "Soat 05:00 da (Toshkent) o'zi oddiy rejimga qaytadi."
+    : `🟡 Baza o'qishlari bugun ${pct}% ga yetdi (${fmtK(reads)} / ${fmtK(b)}). Hozircha hammasi joyida, kuzatib turibman.`;
+  await app.notify(text);
+  return true;
 }

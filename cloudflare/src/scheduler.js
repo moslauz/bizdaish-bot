@@ -2,6 +2,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { makeApp, step } from "./app.js";
 import { now } from "./db.js";
+import { LIMIT_TEXT_ADMIN, isLimitErr, nextReset, tgDirect, utcDay } from "./usage.js";
 
 export const PERIOD_MS = 20_000;
 
@@ -43,19 +44,61 @@ export class Scheduler extends DurableObject {
   }
 
   async tickInner() {
-    const n = ((await this.ctx.storage.get("n")) || 0) + 1;
-    await this.ctx.storage.put("n", n);
-    let res;
+    const st = this.ctx.storage;
+    const n = ((await st.get("n")) || 0) + 1;
+    await st.put("n", n);
+    let res, app = null, fatal = null;
     try {
-      const app = await makeApp(this.env);
+      app = await makeApp(this.env, { cacheMs: 60_000 });
+      const usage = await st.get("usage");
+      app.usage = usage;
       res = await step(app, n);
-      const prev = (await this.ctx.storage.get("last"))?.errors || [];
+      const prev = (await st.get("last"))?.errors || [];
       if (n % 15 === 0 || JSON.stringify(prev) !== JSON.stringify(res.errors)) await app.db.set("sched_status", res);
     } catch (e) {
       console.error("tick", e);
+      fatal = e;
       res = { n, at: now(), errors: [String(e.message || e)] };
     }
-    await this.ctx.storage.put("last", res);
+    // o'qishlarni hisobga yozish (bugungi jami — keyingi qadamlarda rejimni tanlash uchun)
+    if (app) {
+      try {
+        const total = await app.db.flushUsage();
+        if (total) await st.put("usage", { day: utcDay(), reads: total });
+      } catch (e) {
+        if (isLimitErr(e)) fatal ||= e;
+      }
+    }
+    await st.put("last", res);
+    await this.limitGuard(app, res, fatal);
     return res;
+  }
+
+  /** Baza limiti tugaganda: adminga bazasiz xabar va 00:00 UTC gacha kutish (30 daqiqada bir tekshiradi). */
+  async limitGuard(app, res, fatal) {
+    const st = this.ctx.storage;
+    const hit = isLimitErr(fatal) || (res.errors || []).some(isLimitErr);
+    const blocked = await st.get("blocked");
+    if (hit) {
+      if (!blocked) {
+        await st.put("blocked", { at: Date.now(), until: nextReset() });
+        await this.tellAdmins(LIMIT_TEXT_ADMIN);
+      }
+      await st.setAlarm(Math.min(nextReset(), Date.now() + 30 * 60_000));
+      return;
+    }
+    if (blocked && app && !fatal) {
+      await st.delete("blocked");
+      await this.tellAdmins("✅ Baza yana ishlayapti, bot odatdagi rejimga qaytdi.");
+    }
+    if (app && (!(await st.get("admins_at")) || res.n % 90 === 0)) {
+      await st.put("admins", app.admins());
+      await st.put("admins_at", Date.now());
+    }
+  }
+
+  async tellAdmins(text) {
+    const ids = (await this.ctx.storage.get("admins")) || [Number(this.env.ADMIN_ID)].filter(Boolean);
+    for (const id of ids) await tgDirect(this.env.BOT_TOKEN, "sendMessage", { chat_id: id, text });
   }
 }

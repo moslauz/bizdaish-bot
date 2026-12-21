@@ -1,5 +1,6 @@
 // D1 (SQLite) sxemasi va yordamchi qatlam.
 import { DEFAULT_SETTINGS, DEFAULT_WORDS } from "./defaults.js";
+import { utcDay } from "./usage.js";
 
 export const now = () => Math.floor(Date.now() / 1000);
 
@@ -160,34 +161,65 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS seek_queries (q TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0, last_at INTEGER)`,
   `CREATE TABLE IF NOT EXISTS complaints (post_id INTEGER NOT NULL, user_id INTEGER NOT NULL, at INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (post_id, user_id))`,
+  // kunlik D1 o'qishlari (o'zimiz sanaymiz)
+  `CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, reads INTEGER NOT NULL DEFAULT 0)`,
+  // telefon -> post (dublikat tekshiruvi LIKE '%..%' o'rniga aniq qidiruv)
+  `CREATE TABLE IF NOT EXISTS post_phones (phone TEXT NOT NULL, post_id INTEGER NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY (phone, post_id)) WITHOUT ROWID`,
+  `CREATE INDEX IF NOT EXISTS post_phones_time ON post_phones(created_at)`,
 ];
 
+// Scheduler (Durable Object) ichida sozlamalar va so'z ro'yxatlari qisqa muddat xotirada saqlanadi.
+const CACHE = { settings: null, at: 0, words: null, wordsAt: 0 };
+export const dropProcessCache = () => { CACHE.settings = null; CACHE.words = null; };
+
+
 export class DB {
-  constructor(d1) {
+  /** cacheMs > 0 — sozlamalar shu muddat jarayon xotirasida saqlanadi (faqat Scheduler uchun). */
+  constructor(d1, { cacheMs = 0 } = {}) {
     this.d1 = d1;
     this.settings = null;
+    this.cacheMs = cacheMs;
+    this.reads = 0;
+  }
+
+  count(r) {
+    this.reads += Number(r?.meta?.rows_read) || 0;
+    return r;
   }
 
   async all(sql, ...params) {
-    const r = await this.d1.prepare(sql).bind(...params).all();
+    const r = this.count(await this.d1.prepare(sql).bind(...params).all());
     return r.results || [];
   }
 
   async one(sql, ...params) {
-    return (await this.d1.prepare(sql).bind(...params).first()) || null;
+    const r = this.count(await this.d1.prepare(sql).bind(...params).all());
+    return r.results?.[0] || null;
   }
 
   /** INSERT/UPDATE/DELETE. Qaytaradi: {lastId, changes}. */
   async run(sql, ...params) {
     this.dropCache(sql);
-    const r = await this.d1.prepare(sql).bind(...params).run();
+    const r = this.count(await this.d1.prepare(sql).bind(...params).run());
     return { lastId: r.meta?.last_row_id, changes: r.meta?.changes ?? 0 };
   }
 
   async batch(stmts) {
     if (!stmts.length) return;
     for (const [sql] of stmts) this.dropCache(sql);
-    await this.d1.batch(stmts.map(([sql, ...p]) => this.d1.prepare(sql).bind(...p)));
+    const res = await this.d1.batch(stmts.map(([sql, ...p]) => this.d1.prepare(sql).bind(...p)));
+    for (const r of res || []) this.count(r);
+  }
+
+  /** Shu ishga tushishdagi o'qishlarni kunlik hisobga qo'shadi; bugungi jami sonni qaytaradi. */
+  async flushUsage() {
+    const n = this.reads;
+    if (!n) return null;
+    this.reads = 0;
+    const r = await this.d1.prepare("INSERT INTO usage(day, reads) VALUES(?, ?) ON CONFLICT(day) DO UPDATE SET reads=reads+excluded.reads RETURNING reads")
+      .bind(utcDay(), n).all();
+    return Number(r.results?.[0]?.reads) || null;
   }
 
   async migrate() {
@@ -199,7 +231,11 @@ export class DB {
       "ALTER TABLE posts ADD COLUMN stext TEXT",
       "ALTER TABLE seekers ADD COLUMN dislikes TEXT NOT NULL DEFAULT ''", "ALTER TABLE seekers ADD COLUMN ui_msg INTEGER",
       "ALTER TABLE seekers ADD COLUMN v2 INTEGER NOT NULL DEFAULT 0", "ALTER TABLE seekers ADD COLUMN src TEXT",
-      "CREATE INDEX IF NOT EXISTS posts_region ON posts(region, created_at)"]) {
+      "CREATE INDEX IF NOT EXISTS posts_region ON posts(region, created_at)",
+      // faqat tekshiriladigan manbalar (xato/o'chirilganlar indeks boshida to'planib qolmasin)
+      "CREATE INDEX IF NOT EXISTS sources_check_ok ON sources(next_check_at) WHERE active=1 AND error IS NULL",
+      "CREATE INDEX IF NOT EXISTS sources_ok_at ON sources(last_ok_at) WHERE active=1",
+      "CREATE INDEX IF NOT EXISTS events_kind ON events(kind, ts)"]) {
       try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
     }
     const cnt = await this.one("SELECT COUNT(*) AS c FROM wordlists");
@@ -215,11 +251,17 @@ export class DB {
   // ---------------------------------------------------------------- sozlamalar
   async load() {
     if (this.settings) return;
+    if (this.cacheMs && CACHE.settings && Date.now() - CACHE.at < this.cacheMs) {
+      this.settings = CACHE.settings;
+      return;
+    }
     const rows = await this.all("SELECT key, value FROM settings");
     this.settings = {};
     for (const r of rows) {
       try { this.settings[r.key] = JSON.parse(r.value); } catch { /* buzilgan qiymat — standart ishlatiladi */ }
     }
+    DB.last = this.settings;
+    if (this.cacheMs) Object.assign(CACHE, { settings: this.settings, at: Date.now() });
   }
 
   get(key) {
@@ -235,12 +277,16 @@ export class DB {
 
   // ---------------------------------------------------------------- ro'yxatlar
   dropCache(sql) {
-    if (/wordlists/i.test(sql)) this._words = null;
+    if (/wordlists/i.test(sql)) { this._words = null; CACHE.words = null; }
     if (/\bsources\b/i.test(sql)) this._srcNames = null;
   }
 
   // bitta ishga tushish ichida qayta o'qilmaydi (D1 o'qishlarini tejash)
   async words(kind) {
+    if (this.cacheMs) {
+      if (!CACHE.words || Date.now() - CACHE.wordsAt > 10 * this.cacheMs) Object.assign(CACHE, { words: {}, wordsAt: Date.now() });
+      this._words = CACHE.words;
+    }
     this._words ||= {};
     this._words[kind] ||= (await this.all("SELECT word FROM wordlists WHERE kind=? ORDER BY word", kind)).map((r) => r.word);
     return this._words[kind];

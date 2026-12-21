@@ -67,6 +67,21 @@ AI limitini tejash uchun yana ikkita narsa ishlaydi:
   har 10-tasi nazorat uchun baribir AI'ga boradi. Aniqlik pasaysa, model o'zi kuzatuvchi rejimiga qaytadi
   (🤖 AI xizmatlari → 🧠 O'zi o'rganish).
 
+### Baza (D1) limiti nazorati
+
+D1 limiti butun Cloudflare akkaunti uchun umumiy: kuniga 5 mln o'qish, boshqa loyihalar bilan birga.
+Limit har kuni 00:00 UTC da (Toshkentda 05:00) yangilanadi. Bot o'z o'qishlarini o'zi sanaydi.
+Kunlik ulush: Bizda ish uchun 2,5 mln, kanal qidiruv uchun 1 mln (`db_budget` sozlamasi).
+
+- **60%** — adminga ogohlantirish (kuniga bir marta).
+- **80%** — tejamkor rejim. Postlar chiqishda davom etadi. Tahrir/o'chirish tekshiruvi to'xtaydi,
+  rejali ishlar 15 daqiqada bir bajariladi, ish izlovchilar boti siyrakroq tekshiradi. Soat 05:00 da
+  bot o'zi oddiy rejimga qaytadi.
+- **Limit tugasa** — bot adminga bazasiz, to'g'ridan-to'g'ri xabar beradi va 05:00 gacha kutadi
+  (30 daqiqada bir tekshirib turadi). Shu vaqtda botga yozilsa, qisqa javob qaytadi:
+  "05:00 da tiklanadi". Tiklangach, "baza yana ishlayapti" xabari keladi.
+- **Ertalabki hisobot** kechagi o'qishlarni ko'rsatadi: ikkala bot, ulushga nisbatan foizda.
+
 ## Dasturchi uchun
 
 ```bash
