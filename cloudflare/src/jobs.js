@@ -432,9 +432,10 @@ export class Jobs {
 
   /** Eski postlar uchun qidiruv matni (bir martalik, oxirgi 7 kun). */
   async backfillSearch() {
+    if (now() - Number(this.db.get("stext_idle") || 0) < 6 * 3600) return 0;
     const rows = await this.db.all(`SELECT id, raw_text, data_json FROM posts WHERE stext IS NULL AND data_json IS NOT NULL
       AND status IN ('queued','published','unrouted','expired','closed') AND created_at>=? LIMIT 150`, now() - 8 * 86400);
-    if (!rows.length) return 0;
+    if (!rows.length) { await this.db.set("stext_idle", now()); return 0; }
     await this.db.batch(rows.map((r) => ["UPDATE posts SET stext=? WHERE id=?", searchText(r, JSON.parse(r.data_json)), r.id]));
     return rows.length;
   }
@@ -546,11 +547,12 @@ export class Jobs {
       }
     }
     // navbatda post bor, lekin 2 soatdan beri hech narsa chiqmayapti
-    const q = await this.db.one("SELECT COUNT(*) AS c, MIN(p.created_at) AS oldest FROM queue q JOIN posts p ON p.id=q.post_id");
-    if (q.c > 0 && q.oldest < now() - 2 * 3600 && lt.h >= 9 && lt.h < 22) {
+    // eng eski navbatdagi post (indeks bo'yicha, butun navbat sanalmaydi)
+    const q = lt.h >= 9 && lt.h < 22 ? await this.db.one("SELECT MIN(created_at) AS oldest FROM queue") : null;
+    if (q?.oldest && q.oldest < now() - 2 * 3600) {
       const pub = await this.db.one("SELECT MAX(ts) AS t FROM events WHERE kind='published'");
       if (!pub.t || now() - pub.t > 2 * 3600) {
-        await this.notify(`🚨 <b>Navbatda ${q.c} ta post bor, lekin 2 soatdan beri hech narsa joylanmadi.</b>\nBot kanallarda admin ekanini va jadval/oraliq sozlamalarini tekshiring.`, "no_publish", 3 * 3600);
+        await this.notify(`🚨 <b>Navbatda postlar bor, lekin 2 soatdan beri hech narsa joylanmadi.</b>\nBot kanallarda admin ekanini va jadval/oraliq sozlamalarini tekshiring.`, "no_publish", 3 * 3600);
       }
     }
     // AI'lar ketma-ket ishlamayapti

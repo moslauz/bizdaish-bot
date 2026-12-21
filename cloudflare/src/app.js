@@ -11,7 +11,7 @@ import { Seekers } from "./seekers.js";
 import { ensureSeekerWebhook } from "./seekersetup.js";
 import { Bot } from "./tg.js";
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 export const ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member"];
 
 export async function sha256hex(s) {

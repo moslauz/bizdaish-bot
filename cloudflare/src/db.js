@@ -21,6 +21,7 @@ export const SCHEMA = [
     fail_count INTEGER NOT NULL DEFAULT 0,
     added_at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS sources_poll ON sources(active, next_poll_at)`,
+  `CREATE INDEX IF NOT EXISTS sources_check ON sources(next_check_at)`,
   `CREATE TABLE IF NOT EXISTS channels (
     chat_id INTEGER PRIMARY KEY,
     username TEXT,
@@ -78,6 +79,7 @@ export const SCHEMA = [
     created_at INTEGER NOT NULL,
     UNIQUE (post_id, channel_id))`,
   `CREATE INDEX IF NOT EXISTS queue_channel ON queue(channel_id, priority DESC, id)`,
+  `CREATE INDEX IF NOT EXISTS queue_time ON queue(created_at)`,
   `CREATE TABLE IF NOT EXISTS publications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     post_id INTEGER NOT NULL,
@@ -177,12 +179,14 @@ export class DB {
 
   /** INSERT/UPDATE/DELETE. Qaytaradi: {lastId, changes}. */
   async run(sql, ...params) {
+    this.dropCache(sql);
     const r = await this.d1.prepare(sql).bind(...params).run();
     return { lastId: r.meta?.last_row_id, changes: r.meta?.changes ?? 0 };
   }
 
   async batch(stmts) {
     if (!stmts.length) return;
+    for (const [sql] of stmts) this.dropCache(sql);
     await this.d1.batch(stmts.map(([sql, ...p]) => this.d1.prepare(sql).bind(...p)));
   }
 
@@ -227,8 +231,16 @@ export class DB {
   }
 
   // ---------------------------------------------------------------- ro'yxatlar
+  dropCache(sql) {
+    if (/wordlists/i.test(sql)) this._words = null;
+    if (/\bsources\b/i.test(sql)) this._srcNames = null;
+  }
+
+  // bitta ishga tushish ichida qayta o'qilmaydi (D1 o'qishlarini tejash)
   async words(kind) {
-    return (await this.all("SELECT word FROM wordlists WHERE kind=? ORDER BY word", kind)).map((r) => r.word);
+    this._words ||= {};
+    this._words[kind] ||= (await this.all("SELECT word FROM wordlists WHERE kind=? ORDER BY word", kind)).map((r) => r.word);
+    return this._words[kind];
   }
 
   async regionWords() {
@@ -264,6 +276,7 @@ export class DB {
   }
 
   async sourceUsernames() {
-    return new Set((await this.all("SELECT username FROM sources")).map((r) => r.username.toLowerCase()));
+    this._srcNames ||= (await this.all("SELECT username FROM sources")).map((r) => r.username.toLowerCase());
+    return new Set(this._srcNames);
   }
 }

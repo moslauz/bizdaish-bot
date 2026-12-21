@@ -26,7 +26,13 @@ export class Poller {
   async adjustInterval() {
     const base = Number(this.db.get("poll_interval_sec")) || 120;
     const batch = Number(this.db.get("poll_batch")) || 8;
-    const n = (await this.db.one("SELECT COUNT(*) AS c FROM sources WHERE active=1")).c;
+    // manbalar soni soatiga bir marta sanaladi
+    let sc = this.db.get("src_count");
+    if (!sc || now() - sc.at > 3600) {
+      sc = { n: (await this.db.one("SELECT COUNT(*) AS c FROM sources WHERE active=1")).c, at: now() };
+      await this.db.set("src_count", sc);
+    }
+    const n = sc.n;
     const need = Math.ceil((n / batch) * 60 * 1.15);
     this.interval = Math.max(base, need);
     if (need > 900) {
@@ -111,10 +117,16 @@ export class Poller {
   async checkChanges(limit) {
     if (now() < (this.db.get("tme_backoff_until") || 0)) return 0;
     const since = now() - TRACK_HOURS * 3600;
-    const rows = await this.db.all(
-      "SELECT s.* FROM sources s WHERE s.active=1 AND s.error IS NULL AND s.next_check_at<=? AND EXISTS ("
-      + "SELECT 1 FROM posts p WHERE p.source_id=s.id AND p.created_at>=? AND p.status IN ('new','queued','published','unrouted')) "
-      + "ORDER BY s.next_check_at LIMIT ?", now(), since, limit);
+    // D1 o'qishlarini tejash: avval vaqti kelgan manbalar, keyin har biri uchun bitta post indeks bo'yicha tekshiriladi
+    const cand = await this.db.all("SELECT s.* FROM sources s WHERE s.active=1 AND s.error IS NULL AND s.next_check_at<=? ORDER BY s.next_check_at LIMIT ?",
+      now(), limit * 4);
+    const rows = [];
+    for (const c of cand) {
+      if (rows.length >= limit) break;
+      const has = await this.db.one("SELECT 1 AS x FROM posts WHERE source_id=? AND created_at>=? AND status IN ('new','queued','published','unrouted') LIMIT 1", c.id, since);
+      if (has) rows.push(c);
+      else await this.db.run("UPDATE sources SET next_check_at=? WHERE id=?", now() + CHECK_EVERY, c.id);
+    }
     let n = 0;
     for (const s of rows) {
       await this.db.run("UPDATE sources SET next_check_at=? WHERE id=?", now() + CHECK_EVERY, s.id);
