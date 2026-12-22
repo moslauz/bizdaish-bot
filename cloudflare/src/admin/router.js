@@ -11,6 +11,7 @@ import "./leadpanel.js";
 import { onMyChatMember } from "./panel.js";
 import { emergencyRequest } from "./content.js";
 import { onChannelMember } from "../seekerbot.js";
+import { LIMIT_TEXT_ADMIN, isLimitErr } from "../usage.js";
 
 const mainAdmin = (app) => Number(app.env.ADMIN_ID || app.db.get("admin_id")) || null;
 
@@ -72,6 +73,8 @@ export async function handleUpdate(app, update) {
     await ctx.reply("Menyu uchun /start bosing.", mainMenu());
   } catch (e) {
     if (e instanceof UserError) return ctx.reply("⚠️ " + e.message);
+    // baza limiti tugagan: xom xato o'rniga tushunarli xabar
+    if (isLimitErr(e)) { await ctx.answer(); return ctx.reply(LIMIT_TEXT_ADMIN + "\n\nHozir o'zgartirish saqlanmaydi; ko'rish mumkin."); }
     console.error("admin", e);
     await ctx.reply(`⚠️ Xato: ${String(e.message || e).slice(0, 300)}`);
     await ctx.answer();

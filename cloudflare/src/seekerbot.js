@@ -14,6 +14,7 @@ import { Bot, kb, TgError } from "./tg.js";
 import { EMPLOYER_INPUTS, employerCallback, employerCard } from "./employer.js";
 import { markPhones, phonesOf } from "./phonerep.js";
 import { AD_INPUTS, adCallback, adsOn } from "./adorder.js";
+import { LIMIT_TEXT_USER, isLimitErr } from "./usage.js";
 import { TALENT_INPUTS, applyExtraRow, talentCallback } from "./talent.js";
 import {
   applyText, contactsOf, ivTypeFor, ivTypeText, IV_TYPES, logApply, OUTCOMES, resumeText, salaryByProfession, salaryOverview, similarPosts,
@@ -139,6 +140,12 @@ export async function handleSeekerUpdate(app, update) {
     return await onMessage(ctx, s, update.message);
   } catch (e) {
     console.error("seeker", e);
+    if (isLimitErr(e)) {
+      // baza vaqtincha yozmayapti — foydalanuvchiga tushunarli javob (kartochka o'zgarmaydi)
+      if (ctx.cb) { try { await ctx.bot.call("answerCallbackQuery", { callback_query_id: ctx.cb.id, text: LIMIT_TEXT_USER, show_alert: true }); } catch { /* */ } return; }
+      try { await ctx.reply(LIMIT_TEXT_USER); } catch { /* */ }
+      return;
+    }
     await ctx.answer();
     try { await ctx.reply("⚠️ Xatolik yuz berdi, /start bosib qaytadan urinib ko'ring."); } catch { /* */ }
   }

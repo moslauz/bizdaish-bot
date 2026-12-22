@@ -201,3 +201,24 @@ test("yozish limiti: yozishlar sanaladi, 80% da tejamkor rejim; manba o'qilganda
   await a.poller.okUpdate({ ...s, error: "x" }, 11, "S1 yangi", t + 600);
   assert.match(sql[1], /title=\?, error=NULL, fail_count=0/);
 });
+
+test("limit paytida admin va izlovchiga xom xato emas, tushunarli xabar", async () => {
+  const { env, tg, fetchImpl } = makeEnv();
+  const a = await makeApp(env, { fetchImpl });
+  await a.db.set("admin_id", 777);
+  await a.db.set("seeker_token", "987654321:AAseekerTokenForTestsOnly_1234567890");
+  const { handleUpdate } = await import("../src/admin/router.js");
+  const { handleSeekerUpdate } = await import("../src/seekerbot.js");
+  const { msg } = await import("./helpers.js");
+  const err = () => { throw new Error("D1_ERROR: Your account has exceeded D1's free tier daily row write limit."); };
+  const b = await makeApp(env, { fetchImpl });
+  b.db.run = err; b.db.batch = err;
+  await handleUpdate(b, msg(777, "/start"));
+  await handleUpdate(b, { update_id: 1, callback_query: { id: "x", from: { id: 777 }, data: "tg:paused", message: { message_id: 3, chat: { id: 777, type: "private" }, text: "m" } } });
+  const adm = tg.calls.filter((c) => c.chat_id === 777 && c.method === "sendMessage").at(-1);
+  assert.match(adm.text, /baza limiti tugadi[\s\S]*saqlanmaydi/);
+  assert.ok(!/D1_ERROR/.test(adm.text));
+  await handleSeekerUpdate(b, msg(5555, "/start"));
+  const u = tg.calls.filter((c) => c.chat_id === 5555 && c.method === "sendMessage").at(-1);
+  assert.match(u.text, /texnik tanaffusda/);
+});
