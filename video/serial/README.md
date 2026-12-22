@@ -8,3 +8,5 @@
 4. `python3 ep/snd.py` — ovoz va musiqa (`ep/snd.wav`), keyin ffmpeg bilan 24 fps yig'iladi
 
 Ovoz: Gapiring v2 (CC BY 4.0), post matnida «Ovoz: Gapiring» deb yoziladi.
+
+2-qism `ep2/` papkasida: `python3 ep2/lines.py` (gaplar), `python3 ep2/snd.py` (tovush), `ep2/ep.js` (sahnalar), `cover2.js` (muqova).
