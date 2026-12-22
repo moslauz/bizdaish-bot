@@ -270,6 +270,14 @@ export class DB {
       "CREATE INDEX IF NOT EXISTS seekers_ref ON seekers(ref_by)",
       // yaqin ish: tanlangan shahar/tuman va joylashuv
       "ALTER TABLE orders ADD COLUMN meta TEXT",
+      // nomzodlar, rezyumelar bazasi, «xodim topdingizmi?»
+      "ALTER TABLE seek_apply ADD COLUMN cv_sent INTEGER NOT NULL DEFAULT 0", "ALTER TABLE seek_apply ADD COLUMN emp_answer TEXT",
+      "ALTER TABLE seekers ADD COLUMN cv_open INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE emp_jobs ADD COLUMN found_asked INTEGER NOT NULL DEFAULT 0", "ALTER TABLE emp_jobs ADD COLUMN found INTEGER",
+      `CREATE TABLE IF NOT EXISTS cv_invites (id INTEGER PRIMARY KEY AUTOINCREMENT, emp_id INTEGER NOT NULL, seeker_id INTEGER NOT NULL, job_id INTEGER,
+        status TEXT NOT NULL DEFAULT 'sent', at INTEGER NOT NULL, answered_at INTEGER)`,
+      "CREATE INDEX IF NOT EXISTS cv_inv_emp ON cv_invites(emp_id, at)",
+      "CREATE INDEX IF NOT EXISTS seekers_cv ON seekers(cv_open)",
       "ALTER TABLE ai_providers ADD COLUMN fail_streak INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE seekers ADD COLUMN near TEXT", "ALTER TABLE seekers ADD COLUMN lat REAL", "ALTER TABLE seekers ADD COLUMN lon REAL"]) {
       try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }

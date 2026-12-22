@@ -33,7 +33,7 @@ async function empView(ctx, note = "") {
 }
 on("ep", (ctx) => empView(ctx));
 on("ept:", async (ctx, [key]) => {
-  if (!["employer_enabled", "emp_paid", "ad_selfserve"].includes(key)) return ctx.answer();
+  if (!["employer_enabled", "emp_paid", "ad_selfserve", "emp_post_paid"].includes(key)) return ctx.answer();
   await ctx.db.set(key, ctx.db.get(key) === false);
   return empView(ctx);
 });
@@ -94,10 +94,12 @@ on("epx", async (ctx) => {
   const { db } = ctx;
   const b = db.get("emp_brand") || {};
   const lines = ["💵 <b>Narxlar</b>", ""];
+  lines.push(`📝 Vakansiya joylash: <b>${fmtSum(price(db, "post"))}</b>${db.get("emp_post_paid") === false ? " <i>(hozir bepul)</i>" : ""}`);
   for (const [k, s] of Object.entries(SERVICES)) lines.push(`${s.name}: <b>${fmtSum(price(db, k))}</b>`);
   lines.push(`⭐ Brend paket (30 kun): <b>${fmtSum(price(db, "brand"))}</b> — ${Number(b.jobs) || BRAND.jobs} ta e'lon, ${Number(b.pins) || BRAND.pins} ta pin`);
   lines.push("", "<i>Pul faqat xizmat uchun olinadi; ishga oluvchi yoki ish izlovchidan «ishga joylash» uchun pul olinmaydi.</i>");
-  const rows = Object.entries(SERVICES).map(([k, s]) => [[s.short, `epxs:${k}`]]);
+  const rows = [[["📝 Vakansiya joylash narxi", "epxs:post"], ["E'lon pullik: " + (db.get("emp_post_paid") === false ? "❌" : "✅"), "ept:emp_post_paid"]],
+    ...Object.entries(SERVICES).map(([k, s]) => [[s.short, `epxs:${k}`]])];
   rows.push([["⭐ Brend paket narxi", "epxs:brand"], ["⭐ Paket tarkibi", "epxb"]], back("ep"));
   return ctx.show(lines.join("\n"), kb(rows));
 });

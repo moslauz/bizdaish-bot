@@ -14,6 +14,7 @@ import { Bot, kb, TgError } from "./tg.js";
 import { EMPLOYER_INPUTS, employerCallback, employerCard } from "./employer.js";
 import { markPhones, phonesOf } from "./phonerep.js";
 import { AD_INPUTS, adCallback, adsOn } from "./adorder.js";
+import { TALENT_INPUTS, applyExtraRow, talentCallback } from "./talent.js";
 import {
   applyText, contactsOf, ivTypeFor, ivTypeText, IV_TYPES, logApply, OUTCOMES, resumeText, salaryByProfession, salaryOverview, similarPosts,
   simLabel, USEFUL,
@@ -482,6 +483,7 @@ async function onCallback(ctx, s, data) {
   const [key, ...args] = data.split(":");
   if (await employerCallback(ctx, s, key, args)) return;
   if (await adCallback(ctx, s, key, args)) return;
+  if (await talentCallback(ctx, s, key, args)) return;
   switch (key) {
     case "noop": return ctx.answer();
     case "r1": {
@@ -599,6 +601,7 @@ async function onCallback(ctx, s, data) {
     case "rzab": { const st = await ctx.state(); return resumePhone(ctx, { ...(st.resume || {}), about: "" }); }
     case "rzph": { const st = await ctx.state(); return resumeSave(ctx, s, { ...(st.resume || {}), phone: null }); }
     case "rzx": return ctx.card("Rezyume o'chirilsinmi?", kb([[["✅ Ha", "rzxy"], ["❌ Yo'q", "rz0"]]]));
+    case "rzo": return resumeCard(ctx, s);
     case "rzxy": s.resume = null; await saveSeeker(ctx.db, ctx.userId, { resume: null }); return resumeCard(ctx, s);
     case "rzkw": {
       const r = s.resume ? JSON.parse(s.resume) : null;
@@ -738,6 +741,8 @@ async function applyCard(ctx, s, postId) {
     lines.push("", "💡 Rezyume to'ldirsangiz, u xabarga o'zi qo'shiladi va javob olish ehtimoli oshadi.");
     rows.push([["📄 Rezyume to'ldirish", "rz"]]);
   }
+  const extra = await applyExtraRow(ctx.db, post, s);
+  if (extra) { rows.unshift(extra); lines.push("", "📄 Bu e'lon bot orqali berilgan — rezyumengizni ish beruvchiga bir bosishda yuborishingiz mumkin."); }
   lines.push("", "🗣 Suhbatga tayyorlanish bo'yicha maslahatlar — «📚 Foydali» bo'limida.");
   rows.push([["🗣 Suhbatga tayyorlanish", "fyk:iv"]], [["⬅️ Vakansiyaga qaytish", "bk"]]);
   return ctx.card(lines.join("\n"), kb(rows));
@@ -791,6 +796,7 @@ async function usefulCard(ctx, s) {
 const INPUTS = {
   ...EMPLOYER_INPUTS,
   ...AD_INPUTS,
+  ...TALENT_INPUTS,
   mx_q: async (ctx, s, msg) => {
     await ctx.setState({ action: null });
     const t = await salaryByProfession(ctx.db, String(msg.text || ""));
@@ -851,8 +857,11 @@ async function resumeCard(ctx, s, note = "") {
   return ctx.card([note, note ? "" : null, "📄 <b>Rezyumengiz</b>", "",
     `💼 ${esc(r.prof)}`, `📅 Tajriba: ${esc(r.exp || "—")}`, `💰 Kutilgan maosh: ${r.salary ? fmtSum(r.salary) : "kelishiladi"}`,
     r.about ? `📝 ${esc(r.about)}` : null, r.phone ? `📞 ${esc(r.phone)}` : null,
-    "", "<i>Rezyume hech qayerda e'lon qilinmaydi.</i>"].filter((x) => x != null).join("\n"),
-  kb([[["🔔 Kasbimni qiziqishlarga qo'shish", "rzkw"]], [["✏️ Qayta to'ldirish", "rz"], ["🗑 O'chirish", "rzx"]], [["⬅️ Orqaga", "st"]]]));
+    "", s.cv_open ? "👀 <b>Ish beruvchilar ko'radi</b> (kasb, tajriba, maosh). Telefoningiz faqat siz «Qiziqaman» desangiz beriladi."
+      : "<i>Rezyume hech qayerda e'lon qilinmaydi. Xohlasangiz, ish beruvchilar bazasida ko'rinadigan qiling — ular sizga o'zlari taklif yuboradi.</i>"]
+    .filter((x) => x != null).join("\n"),
+  kb([[[s.cv_open ? "🙈 Ish beruvchilardan yashirish" : "👀 Ish beruvchilar ko'rsin", "rzo"]], [["🔔 Kasbimni qiziqishlarga qo'shish", "rzkw"]],
+    [["✏️ Qayta to'ldirish", "rz"], ["🗑 O'chirish", "rzx"]], [["⬅️ Orqaga", "st"]]]));
 }
 
 /** «4 mln», «4 000 000», «800 ming», «$400» → so'm. */

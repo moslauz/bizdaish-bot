@@ -25,18 +25,22 @@ export const SERVICES = {
 export const BRAND = { price: 300000, jobs: 15, pins: 3 };
 
 /** Buyurtma nomi (hisob va xabarlar uchun). */
-export const orderName = (o) => (o.kind === "brand" ? "⭐ Brend paket" : o.kind === "ad" ? "📣 Reklama" : SERVICES[o.kind]?.name || o.kind);
+export const orderName = (o) => (o.kind === "brand" ? "⭐ Brend paket" : o.kind === "ad" ? "📣 Reklama" : o.kind === "post" ? "📝 Vakansiya joylash" : SERVICES[o.kind]?.name || o.kind);
+export const POST_PRICE = 30000;
 
 export const price = (db, kind) => {
   const p = db.get("emp_prices") || {};
   if (kind === "brand") return Number(p.brand) || BRAND.price;
+  if (kind === "post") return Number(p.post) || POST_PRICE;
   return Number(p[kind]) || SERVICES[kind]?.price || 0;
 };
 /** Pullik xizmatlar: admin to'lov rekvizitini kiritgan va o'chirmagan bo'lsa. */
 export const paidOn = (db) => db.get("emp_paid") !== false && !!String(db.get("emp_pay_info") || "").trim();
+/** E'lon berish pullik: rekvizit kiritilgan va admin o'chirmagan bo'lsa. */
+export const postPaid = (db) => paidOn(db) && db.get("emp_post_paid") !== false;
 export const brandActive = (e) => !!(e && e.verified && (e.brand_until || 0) > now());
 
-const JOB_ICON = { review: "⏳", rejected: "❌", queued: "🕒", published: "✅", closed: "🔒", fail: "❌" };
+const JOB_ICON = { unpaid: "💳", cancelled: "✖️", review: "⏳", rejected: "❌", queued: "🕒", published: "✅", closed: "🔒", fail: "❌" };
 const REJECT = {
   h: "e'lon halol ish talablariga mos kelmadi",
   c: "aloqa ma'lumoti yo'q yoki noto'g'ri",
@@ -73,15 +77,17 @@ export async function employerCard(ctx, note = "") {
   const subs = Object.values((db.get("own_subs") || {})[Object.keys(db.get("own_subs") || {}).sort().at(-1)] || {}).reduce((a, b) => a + (Number(b) || 0), 0);
   const nch = (await db.one("SELECT COUNT(*) AS c FROM channels WHERE active=1")).c;
   const lines = [note, note ? "" : null, "🏢 <b>Ish beruvchilar uchun</b>", "",
-    `Vakansiyangizni <b>bepul</b> joylang: ${nch} ta kanalimiz${subs ? `, ${fmtNum(subs)} obunachi` : ""}.`,
+    `Vakansiyangizni ${nch} ta kanalimizda${subs ? ` (${fmtNum(subs)} obunachi)` : ""} joylang${postPaid(db) ? ` — <b>${fmtSum(price(db, "post"))}</b>` : " — <b>bepul</b>"}.`,
     "• E'lon tekshiruvdan so'ng kanalda chiqadi va botdagi mos ish izlovchilarga ko'rsatiladi.",
+    "• 👥 <b>Nomzodlar</b>: murojaat qilganlar rezyumesini shu yerga yuboradi — bepul.",
+    "• 🔎 <b>Rezyumelar bazasi</b>: mos odamlarni o'zingiz topib, ishga taklif qilasiz — bepul.",
     "• Natijani shu yerda ko'rasiz: nechta odam ko'rdi va murojaat qildi.",
     "• Harom, firibgarlik va ishga olish uchun pul so'raydigan e'lonlar qabul qilinmaydi."];
   if (brandActive(e)) {
     lines.push("", `⭐ <b>Brend paket faol</b> — ${new Date(e.brand_until * 1000).toISOString().slice(0, 10)} gacha`,
       `Qolgan: ${e.quota_jobs} ta vakansiya (tekshiruvsiz), ${e.quota_pins} ta bepul pin.`);
   }
-  const rows = [[["➕ Vakansiya joylash", "emn"]], [["📂 Mening vakansiyalarim", "eml"]]];
+  const rows = [[["➕ Vakansiya joylash", "emn"]], [["📂 Mening vakansiyalarim", "eml"]], [["🔎 Rezyumelar bazasi", "cvb"]]];
   if (paidOn(db)) rows.push([["⭐ Brend paket — tasdiqlangan ish beruvchi", "emb"]]);
   rows.push([["⬅️ Menyu", "mn"]]);
   return ctx.card(lines.filter((x) => x != null).join("\n"), kb(rows));
@@ -134,6 +140,18 @@ async function onJobText(ctx, s, msg, st) {
     await approveJob(app, jobId);
     return employerCard(ctx, "✅ Vakansiya qabul qilindi va tekshiruvga yuborildi (brend paket — navbatsiz). Kanalda chiqqach xabar beraman.");
   }
+  if (postPaid(db)) {
+    // e'lon berish pullik: to'lov cheki bilan birga admin e'lonni ham ko'radi
+    await db.run("UPDATE emp_jobs SET status='unpaid' WHERE id=?", jobId);
+    const cost = price(db, "post");
+    const o = await db.run("INSERT INTO orders(user_id, kind, job_id, price, status, created_at) VALUES(?,?,?,?,'wait_pay',?)", ctx.userId, "post", jobId, cost, now());
+    await ctx.setState({ action: "em_receipt", order: o.lastId });
+    return ctx.card([`🧾 <b>Vakansiya joylash</b> — buyurtma #${o.lastId}`, `Summa: <b>${fmtSum(cost)}</b>`, "",
+      "Narxga kiradi: kanallarda e'lon, mos ish izlovchilarga yuborish, 👥 nomzodlar rezyumelari, 🔎 rezyumelar bazasi, 3 kunlik natija hisoboti.", "",
+      "💳 <b>To'lov:</b>", esc(String(db.get("emp_pay_info") || "")), "",
+      "To'lagach, <b>chek rasmini (skrinshot)</b> shu chatga yuboring — admin tekshirib, e'loningizni joylaydi.",
+      "<i>E'lon qabul qilinmasa, pul to'liq qaytariladi.</i>"].join("\n"), kb([[["❌ Bekor qilish", `ebx:${o.lastId}`]]]));
+  }
   await notifyAdminsJob(app, jobId);
   return employerCard(ctx, "✅ Vakansiyangiz qabul qilindi! Tekshiruvdan so'ng kanalda chiqadi — natijani shu yerga yozaman.");
 }
@@ -154,7 +172,7 @@ async function notifyAdminsJob(app, jobId) {
 export async function approveJob(app, jobId) {
   const { db } = app;
   const j = await db.one("SELECT * FROM emp_jobs WHERE id=?", jobId);
-  if (!j || j.status !== "review") return false;
+  if (!j || !["review", "unpaid"].includes(j.status)) return false;
   const r = await db.run("INSERT OR IGNORE INTO posts(source_id, source_msg_id, region, status, raw_text, src_hash, created_at) VALUES(0,?,?,'new',?,?,?)",
     jobId, j.region, j.text, F.textHash(j.text), now());
   const post = await db.one("SELECT id FROM posts WHERE source_id=0 AND source_msg_id=?", jobId);
@@ -203,7 +221,7 @@ async function jobView(ctx, jobId) {
   const j = await db.one("SELECT * FROM emp_jobs WHERE id=? AND user_id=?", jobId, ctx.userId);
   if (!j) return myJobs(ctx);
   const st = await jobState(db, j);
-  const label = { review: "⏳ tekshiruvda", rejected: "❌ joylanmadi", queued: "🕒 navbatda — tez orada kanalda", published: "✅ kanalda", closed: "🔒 yopilgan", fail: "❌ tekshiruvdan o'tmadi" }[st];
+  const label = { unpaid: "💳 to'lov kutilmoqda", cancelled: "✖️ bekor qilingan", review: "⏳ tekshiruvda", rejected: "❌ joylanmadi", queued: "🕒 navbatda — tez orada kanalda", published: "✅ kanalda", closed: "🔒 yopilgan", fail: "❌ tekshiruvdan o'tmadi" }[st];
   const lines = [`💼 <b>${esc(F.firstLine(j.text).slice(0, 80))}</b>`, `📍 ${esc(rname(j.region))} · ${label}`];
   if (j.reason) lines.push(`Sabab: ${esc(j.reason)}`);
   const rows = [];
@@ -211,6 +229,8 @@ async function jobView(ctx, jobId) {
     const s = await jobStats(db, j.post_id);
     lines.push("", `👁 Kanalda ko'rishlar: <b>${fmtNum(s.views)}</b>`, `🔔 Botda mos nomzodlarga ko'rsatildi: <b>${s.shown}</b>`, `📨 Murojaat tugmasini bosganlar: <b>${s.ap}</b>`);
     for (const p of s.pubs.slice(0, 3)) rows.push([[`👁 @${p.username || "kanal"} da ko'rish`, postLink({ username: p.username, chat_id: p.channel_id }, p.message_id)]]);
+    const nc = (await db.one("SELECT COUNT(*) AS c FROM seek_apply WHERE post_id=? AND cv_sent=1", j.post_id)).c;
+    rows.unshift([[`👥 Nomzodlar (${nc})`, `emc:${j.id}`], ["🔎 Rezyumelar bazasi", "cvb"]]);
     if (st === "published" && paidOn(db)) rows.push([["🚀 Ko'proq nomzod olish", `eb:${j.id}`]]);
   }
   const orders = await db.all("SELECT kind, status FROM orders WHERE job_id=? AND status IN ('paid','running','pinned','done') ORDER BY id", j.id);
@@ -296,6 +316,10 @@ async function onReceipt(ctx, s, msg, st) {
     `Kimdan: <a href="tg://user?id=${o.user_id}">${o.user_id}</a>${e?.company ? " · " + esc(e.company) : ""}`, j ? `E'lon: ${esc(F.firstLine(j.text).slice(0, 60))}` : ""].filter(Boolean).join("\n");
   const markup = kb([[["✅ To'lov keldi", `pay:ok:${o.id}`], ["❌ Kelmadi", `pay:no:${o.id}`]]]);
   let delivered = 0;
+  // vakansiya joylash: admin e'lon matnini ham ko'rsin (to'lov bilan birga tekshiradi)
+  if (o.kind === "post" && j) {
+    for (const id of app.admins()) { try { await ctx.bot.send(id, `📝 <b>To'lovli vakansiya</b> (buyurtma #${o.id}):\n\n${esc(j.text.slice(0, 3500))}`); } catch { /* */ } }
+  }
   // reklama: admin postning o'zini ham ko'rsin
   if (adm) {
     for (const id of app.admins()) {
@@ -315,7 +339,8 @@ async function onReceipt(ctx, s, msg, st) {
   try {
     await app.notify(`💳 Yangi to'lov cheki: buyurtma #${o.id}, ${fmtSum(o.price)}.${delivered ? "" : `\n⚠️ Chek rasmini @${esc(db.get("seeker_username") || "")} sizga yubora olmadi — u botda /start bosing.`}\n👤 Ish izlovchilar boti → 🏢 Ish beruvchilar → 💳 To'lovlar`);
   } catch { /* */ }
-  return employerCard(ctx, "✅ Chek qabul qilindi! Admin tekshirgach xizmat darhol yoqiladi va sizga xabar beraman.");
+  return employerCard(ctx, o.kind === "post" ? "✅ Chek qabul qilindi! Admin tasdiqlagach e'loningiz tekshiruvga tushadi va kanalda chiqadi."
+    : "✅ Chek qabul qilindi! Admin tekshirgach xizmat darhol yoqiladi va sizga xabar beraman.");
 }
 
 /** To'lovni tasdiqlash yoki rad etish (admin, ikkala botdan). */
@@ -325,6 +350,7 @@ export async function confirmOrder(app, orderId, ok) {
   if (!o || o.status !== "check") return o ? `Buyurtma #${orderId} allaqachon ko'rib chiqilgan` : "Topilmadi";
   if (!ok) {
     await db.run("UPDATE orders SET status='rejected' WHERE id=?", orderId);
+    if (o.kind === "post" && o.job_id) await db.run("UPDATE emp_jobs SET status='rejected', reason=?, notified=9 WHERE id=? AND status='unpaid'", "to'lov tasdiqlanmadi", o.job_id);
     await tellEmployer(app, o.user_id, `❌ Buyurtma #${orderId}: to'lov topilmadi. Xato bo'lsa — chekni qayta yuboring yoki admin bilan bog'laning.`, kb([[["🏢 Ish beruvchilar bo'limi", "em"]]]));
     return `#${orderId} rad etildi`;
   }
@@ -338,6 +364,12 @@ export async function runOrder(app, orderId) {
   const { db } = app;
   const o = await db.one("SELECT * FROM orders WHERE id=?", orderId);
   if (!o || o.status !== "paid") return;
+  if (o.kind === "post") {
+    await approveJob(app, o.job_id);
+    await db.run("UPDATE orders SET status='done' WHERE id=?", orderId);
+    await tellEmployer(app, o.user_id, "✅ <b>To'lov tasdiqlandi</b> — e'loningiz tekshiruvga tushdi va tez orada kanalda chiqadi. Natijani shu yerga yozaman.");
+    return;
+  }
   if (o.kind === "ad") {
     let r;
     try { r = await runAdOrder(app, o); } catch (e) {
@@ -524,6 +556,7 @@ export async function employerCallback(ctx, s, key, args) {
     case "ebo": await startOrder(ctx, Number(args[0]), args[1]); return true;
     case "ebx":
       await db.run("UPDATE orders SET status='cancelled' WHERE id=? AND user_id=? AND status='wait_pay'", Number(args[0]), ctx.userId);
+      await db.run("UPDATE emp_jobs SET status='cancelled' WHERE id=(SELECT job_id FROM orders WHERE id=? AND kind='post') AND status='unpaid'", Number(args[0]));
       await employerCard(ctx, "Buyurtma bekor qilindi.");
       return true;
     case "pay": {

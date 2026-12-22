@@ -54,7 +54,9 @@ export function render(data, region, signature, { closed = false, salaryTag = nu
   let reqs = (data.requirements || []).filter((r) => r && r.trim());
   const build = (d, reqs_, reqLen) => {
     const lines = [];
-    if (closed) {
+    if (closed && d.filled) {
+      lines.push(d.language === "ru" ? "✅ <b>СОТРУДНИК НАЙДЕН</b>" : "✅ <b>XODIM TOPILDI</b>", "");
+    } else if (closed) {
       lines.push(d.language === "ru" ? "❌ <b>ВАКАНСИЯ ЗАКРЫТА</b>" : "❌ <b>VAKANSIYA YOPILDI</b>", "");
     } else if (d.hot) {
       lines.push(d.language === "ru" ? "🔥 <b>СРОЧНО!</b>" : "🔥 <b>SHOSHILINCH!</b>", "");

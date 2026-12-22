@@ -81,6 +81,13 @@ AI limitini tejash uchun yana ikkita narsa ishlaydi:
 - **⭐ Brend paket (30 kun):** e'lonlarda «✅ Tasdiqlangan ish beruvchi» belgisi, belgilangan sondagi e'lon admin navbatisiz (AI tekshiruvi baribir bor), bepul pinlar, navbatda oldinroq. Tugashiga 3 kun qolganda eslatma.
 - Pin uchun bot kanalda «Xabarlarni qadash» huquqiga ega bo'lishi kerak.
 
+## 👥 Nomzodlar, rezyumelar bazasi va «Xodim topdingizmi?»
+
+- **E'lon berish pullik** (standart 30 000 so'm, «🏢 Ish beruvchilar → 💵 Narxlar»da o'zgaradi; to'lov rekviziti kiritilmaguncha bepul ishlaydi). Ish beruvchi chek yuboradi — siz chek va e'lon matnini birga ko'rasiz, «✅» bosilsa e'lon tekshiruvga tushadi. Brend paketdagi e'lonlar paket ichida.
+- **Nomzodlar (bepul):** bot orqali berilgan e'longa «📨 Murojaat» bosgan izlovchi o'z rezyumesini bir bosishda ish beruvchiga yuboradi. Ish beruvchi «✅ Suhbatga chaqirish» bossa — izlovchiga aloqa boradi, «❌ Mos emas» bossa — muloyim javob va o'xshash vakansiyalar.
+- **Rezyumelar bazasi (bepul, ikki tomonlama rozilik):** izlovchi rezyumesida «👀 Ish beruvchilar ko'rsin»ni yoqadi. Kamida bitta e'lon joylagan ish beruvchi kasb bo'yicha qidiradi — telefonlar ko'rinmaydi. U «📩 Taklif» yuboradi; izlovchi «✅ Qiziqaman» desagina kontaktlar almashiladi. Kuniga 20 tagacha taklif, bir nomzodga 30 kunda bir marta.
+- **«Xodim topdingizmi?»:** e'lon kanalda chiqqanidan 5 kun o'tgach ish beruvchidan bir marta so'raladi. «Ha» — kanaldagi post «✅ XODIM TOPILDI» deb belgilanadi va botdan olinadi. «Hali izlayapman» — e'lon mos izlovchilarga bir marta bepul qayta yuboriladi.
+
 ## 🎯 Potensial mijozlar (bosh menyuda)
 
 Manba kanallarda oxirgi 30 kunda ko'p va qayta-qayta vakansiya bergan ish beruvchilar (telefon bo'yicha), ball bo'yicha tartiblangan. Har kuni o'zi yangilanadi.

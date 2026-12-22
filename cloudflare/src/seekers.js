@@ -518,6 +518,8 @@ export class Seekers {
         const { employerTick } = await import("./employer.js");
         const e = await employerTick(this.app, this.bot, 10);
         if (e.notified || e.pushed) out.emp = e;
+        const { foundTick } = await import("./talent.js");
+        await foundTick(this.app);
       }
     } catch (e) {
       if (!(e instanceof TgError && e.retryAfter)) throw e;
