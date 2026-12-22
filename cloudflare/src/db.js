@@ -255,7 +255,11 @@ export class DB {
       "CREATE INDEX IF NOT EXISTS sources_check_ok ON sources(next_check_at) WHERE active=1 AND error IS NULL",
       "CREATE INDEX IF NOT EXISTS sources_ok_at ON sources(last_ok_at) WHERE active=1",
       "CREATE INDEX IF NOT EXISTS events_kind ON events(kind, ts)",
-      "CREATE INDEX IF NOT EXISTS pub_msg ON publications(channel_id, message_id)"]) {
+      "CREATE INDEX IF NOT EXISTS pub_msg ON publications(channel_id, message_id)",
+      // do'st taklifi: kim taklif qilgan, hisoblanganmi (obuna bo'lgach), taklif qilganlar soni
+      "ALTER TABLE seekers ADD COLUMN ref_by INTEGER", "ALTER TABLE seekers ADD COLUMN ref_ok INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE seekers ADD COLUMN ref_n INTEGER NOT NULL DEFAULT 0",
+      "CREATE INDEX IF NOT EXISTS seekers_ref ON seekers(ref_by)"]) {
       try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
     }
     const cnt = await this.one("SELECT COUNT(*) AS c FROM wordlists");

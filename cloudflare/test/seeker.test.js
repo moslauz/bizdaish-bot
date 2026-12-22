@@ -415,3 +415,61 @@ test("murojaat, maosh statistikasi, o'xshash vakansiyalar, foydali bo'lim, natij
   await user(await onCard(a.db, U, `sim:${ids[1]}`));
   assert.match(lastSeek(tg).text, /Shunga o'xshash 5 ta ochiq vakansiya/);
 });
+
+test("do'st taklifi: obuna bo'lgach hisoblanadi, 3 tadan keyin bonus; haftalik TOP-10", async () => {
+  const { tg, app, a } = await setup();
+  await a.db.set("seeker_token", SEEK_TOKEN);
+  await a.db.set("seeker_username", "ish_bot");
+  const user = async (u) => handleSeekerUpdate(await app(), u);
+  tg.memberOf = { [NAMANGAN]: new Set([7001]), [GENERAL]: new Set() };
+  await user(msg(7001, "/start r_namangan"));
+  await user(await onCard(a.db, 7001, "inv"));
+  const inv = lastSeek(tg);
+  assert.match(inv.text, /Do'stlarni taklif qilish[\s\S]*<code>https:\/\/t\.me\/ish_bot\?start=ref7001<\/code>/);
+  assert.ok(buttons(inv).some((b) => b.url?.startsWith("https://t.me/share/url?url=")));
+
+  // o'zini taklif qila olmaydi; do'st obuna bo'lmaguncha hisoblanmaydi
+  for (const uid of [7002, 7003, 7004]) {
+    await user(msg(uid, "/start ref7001"));
+    assert.equal((await a.db.one("SELECT ref_by FROM seekers WHERE user_id=?", uid)).ref_by, 7001);
+  }
+  await user(msg(7005, "/start ref7005"));
+  assert.equal((await a.db.one("SELECT ref_by FROM seekers WHERE user_id=7005")).ref_by, null);
+  await user(msg(7002, "/start r_namangan"));
+  assert.equal((await a.db.one("SELECT ref_n FROM seekers WHERE user_id=7001")).ref_n, 0, "obunasiz hisoblanmaydi");
+  for (const uid of [7002, 7003, 7004]) {
+    tg.memberOf[NAMANGAN].add(uid);
+    await a.db.run("UPDATE seekers SET regions='namangan' WHERE user_id=?", uid);
+    await user(await onCard(a.db, uid, "chk"));
+  }
+  await user(await onCard(a.db, 7002, "chk"));
+  assert.equal((await a.db.one("SELECT ref_n FROM seekers WHERE user_id=7001")).ref_n, 3, "har do'st bir marta");
+  const notes = tg.calls.filter((c) => c.token === SEEK_TOKEN && c.chat_id === 7001 && /do'stingiz qo'shildi/.test(c.text || ""));
+  assert.equal(notes.length, 3);
+  assert.match(notes.at(-1).text, /Jami: <b>3<\/b>[\s\S]*kuniga 2 tasi ko'proq/);
+
+  // haftalik TOP-10: yakshanba 18:00 dan keyin, maoshli 5+ vakansiya bo'lsa
+  const t = Math.floor(Date.now() / 1000);
+  for (let i = 0; i < 6; i++) {
+    const id = await addPost(a.db, { title: `Ish ${i}`, profession: "Sotuvchi", salary: (i + 2) * 1e6 });
+    await publish(a.db, id, NAMANGAN, 500 + i);
+  }
+  const real = Date.now;
+  try {
+    // yakshanba 19:00 Toshkent = 14:00 UTC (kun boshi publikatsiyalar 7 kun ichida bo'lishi uchun joriy hafta)
+    const now0 = new Date(real());
+    const daysToSun = (7 - ((now0.getUTCDay() + 6) % 7) - 1) % 7;
+    Date.now = () => Date.UTC(now0.getUTCFullYear(), now0.getUTCMonth(), now0.getUTCDate() + daysToSun, 14, 0);
+    await a.db.run("UPDATE publications SET published_at=?", Math.floor(Date.now() / 1000) - 3600);
+    await a.db.set("seeker_token", null); // dayjest tugmasi asosiy bot orqali
+    const b = await app();
+    await b.db.set("seeker_username", "ish_bot");
+    await b.jobs.weeklyTop();
+    const m = tg.calls.filter((c) => c.chat_id === NAMANGAN && /Haftaning TOP-10/.test(c.text || "")).at(-1);
+    assert.ok(m, "TOP-10 posti chiqdi");
+    assert.match(m.text, /🥇 <a href="https:\/\/t\.me\/bizdaish_namangan\/505">Ish 5<\/a> — 7 mln/);
+    await (await app()).jobs.weeklyTop();
+    assert.equal(tg.calls.filter((c) => c.chat_id === NAMANGAN && /Haftaning TOP-10/.test(c.text || "")).length, 1, "haftada bir marta");
+  } finally { Date.now = real; }
+  void t;
+});

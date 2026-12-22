@@ -89,6 +89,7 @@ export class Jobs {
       ["kq", 3600, () => kqSync(this)],
       ["learn", 3 * 3600, () => this.learner?.maintain()],
       ["digest", 300, () => this.channelDigests()],
+      ["top10", 900, () => this.weeklyTop()],
       ["stext", 120, () => this.backfillSearch()],
       ["phones", 60, () => this.backfillPhones()],
       ["hours", 86400, () => this.hourWeights()],
@@ -439,6 +440,29 @@ export class Jobs {
       `Yuborilgan vakansiyalar: ${sent?.c || 0}${cmp?.c ? ` · ⚠️ ko'rilmagan shikoyatlar: ${cmp.c}` : ""}`,
       ap?.n || ap?.hired ? `📨 Murojaatlar: ${ap.n || 0}${ap.hired ? ` · 🎉 ishga kirganlar: ${ap.hired}` : ""}` : "",
       top.length ? `Ko'p qidirilgan: ${top.map((r) => esc(r.q)).join(", ")}` : ""].filter(Boolean).join("\n");
+  }
+
+  /** Yakshanba kechqurun har kanalda: haftaning eng yuqori maoshli 10 ta (hali yopilmagan) vakansiyasi. */
+  async weeklyTop() {
+    const t = localNow();
+    if (this.db.get("weekly_top") === false || t.wd !== 6 || !pastTime(this.db.get("weekly_top_time") || "18:00")) return;
+    if (this.publisher.pauseReason()) return;
+    const done = this.db.get("weekly_top_done") || {};
+    const since = localDayStart() - 6 * 86400;
+    const d0 = localNow(since);
+    const p2 = (n) => String(n).padStart(2, "0");
+    const title = `🏆 <b>Haftaning TOP-10 eng yuqori maoshli vakansiyasi</b> — ${p2(d0.d)}.${p2(d0.mo)}–${p2(t.d)}.${p2(t.mo)}`;
+    for (const ch of await this.db.all("SELECT * FROM channels WHERE active=1 AND bot_ok=1")) {
+      if (done[ch.chat_id] === t.date || this.left < 3) continue;
+      done[ch.chat_id] = t.date;
+      await this.db.set("weekly_top_done", done);
+      const text = await channelDigest(this.db, ch, Number(this.db.get("usd_rate")) || 12800, 10, { since, title, min: 5 });
+      if (!text) continue;
+      const bot = this.db.get("seeker_username");
+      try {
+        await this.bot.send(ch.chat_id, text, bot ? { reply_markup: kb([[["🔔 Mos ish haqida xabar olish", `https://t.me/${bot}?start=d`]]]) } : {});
+      } catch (e) { console.warn("top10", ch.chat_id, e.message); }
+    }
   }
 
   /** Kanallarda kunlik dayjest: bugungi eng yaxshi (maoshi yuqori) vakansiyalar ro'yxati. */

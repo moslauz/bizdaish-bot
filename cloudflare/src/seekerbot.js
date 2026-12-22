@@ -113,8 +113,11 @@ export async function handleSeekerUpdate(app, update) {
   try {
     let s = await getSeeker(app.db, ctx.userId);
     if (!s) {
-      await app.db.run("INSERT OR IGNORE INTO seekers(user_id, first_name, username, mode, v2, joined_at, last_seen) VALUES(?,?,?,'auto',1,?,?)",
-        ctx.userId, (ctx.from.first_name || "").slice(0, 64), ctx.from.username || null, now(), now());
+      // do'sti taklif qilgan bo'lsa (/start ref<id>) — yangi foydalanuvchiga taklif qilgan kishi yoziladi
+      const ref = Number(/^\/start\s+ref(\d+)$/.exec(update.message?.text || "")?.[1]) || null;
+      const refBy = ref && ref !== ctx.userId && (await getSeeker(app.db, ref)) ? ref : null;
+      await app.db.run("INSERT OR IGNORE INTO seekers(user_id, first_name, username, mode, v2, joined_at, last_seen, ref_by) VALUES(?,?,?,'auto',1,?,?,?)",
+        ctx.userId, (ctx.from.first_name || "").slice(0, 64), ctx.from.username || null, now(), now(), refBy);
       s = await getSeeker(app.db, ctx.userId);
     } else {
       await saveSeeker(app.db, ctx.userId, { last_seen: now(), blocked: 0, ...(s.v2 ? {} : { v2: 1 }) });
@@ -274,6 +277,7 @@ async function gate(ctx, s, pending = null, note = "") {
 }
 
 async function afterGate(ctx, s, pending, note) {
+  await creditRef(ctx, s);
   if (pending) return openVacancy(ctx, s, pending, note);
   return openFeed(ctx, s, { note });
 }
@@ -590,6 +594,7 @@ async function onCallback(ctx, s, data) {
     }
     // ---- menyu
     case "mn": return menuCard(ctx, s);
+    case "inv": return inviteCard(ctx, s);
     // ---- murojaat
     case "ap": return applyCard(ctx, s, Number(args[0]));
     case "ao": return applyOutcome(ctx, s, args[0], Number(args[1]));
@@ -628,11 +633,46 @@ async function onCallback(ctx, s, data) {
   }
 }
 
+// ------------------------------------------------------------------ do'stlarni taklif qilish
+const REF_BONUS = 3;
+
+/** Taklif qilingan do'st kanalga obuna bo'lgach (bir marta) — taklif qilganga hisoblanadi va xabar boradi. */
+async function creditRef(ctx, s) {
+  if (!s.ref_by || s.ref_ok) return;
+  const r = await ctx.db.run("UPDATE seekers SET ref_ok=1 WHERE user_id=? AND ref_ok=0", ctx.userId);
+  s.ref_ok = 1;
+  if (!r.changes) return;
+  await ctx.db.run("UPDATE seekers SET ref_n=ref_n+1 WHERE user_id=?", s.ref_by);
+  const p = await getSeeker(ctx.db, s.ref_by);
+  if (!p || p.blocked) return;
+  const n = p.ref_n || 0;
+  const bonus = n === REF_BONUS ? `\n\n🎁 <b>${REF_BONUS} ta do'st!</b> Endi sizga mos vakansiyalardan kuniga 2 tasi ko'proq darhol keladi.` : "";
+  try {
+    await ctx.bot.send(s.ref_by, `🎉 Taklifingiz bo'yicha do'stingiz qo'shildi! Jami: <b>${n}</b> ta.${bonus}`, { reply_markup: kb([[["👥 Yana taklif qilish", "inv"]]]) });
+  } catch { /* */ }
+}
+
+async function inviteCard(ctx, s) {
+  const bot = ctx.db.get("seeker_username");
+  if (!bot) return ctx.answer();
+  const link = `https://t.me/${bot}?start=ref${ctx.userId}`;
+  const share = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent("Ish qidiryapsizmi? Bu bot viloyatingizdagi yangi vakansiyalarni topib, kasbingiz bo'yicha darhol xabar beradi 👇")}`;
+  const n = s.ref_n || 0;
+  return ctx.card(["👥 <b>Do'stlarni taklif qilish</b>", "",
+    "Ish qidirayotgan do'stlaringizga botni yuboring — ular ham ishsiz qolmasin.", "",
+    `Taklifingiz bilan qo'shilganlar: <b>${n}</b> ta`,
+    n >= REF_BONUS ? "🎁 Bonus faol: mos vakansiyalardan kuniga 2 tasi ko'proq darhol keladi."
+      : `🎁 ${REF_BONUS} ta do'st qo'shilsa — mos vakansiyalardan kuniga 2 tasi ko'proq darhol keladi (yana ${REF_BONUS - n} ta).`, "",
+    "Sizning havolangiz:", `<code>${link}</code>`, "",
+    "<i>Do'stingiz kanalga obuna bo'lgach hisoblanadi.</i>"].join("\n"),
+  kb([[["📤 Do'stlarga yuborish", share]], [["⬅️ Menyu", "mn"]]]));
+}
+
 // ------------------------------------------------------------------ menyu, murojaat, foydali
 async function menuCard(ctx, s) {
   await ctx.setState({ action: null });
   const rows = [[["📋 Vakansiyalar", "fd"], ["🔎 Qidirish", "s"]], [["💰 Maoshlar", "mx"], ["📚 Foydali", "fy"]],
-    [["📄 Rezyume", "rz0"], ["⚙️ Sozlamalar", "st"]]];
+    [["📄 Rezyume", "rz0"], ["⚙️ Sozlamalar", "st"]], [["👥 Do'stlarni taklif qilish", "inv"]]];
   if (ctx.db.get("employer_enabled") !== false) rows.push([["🏢 Ish beruvchilar uchun", "em"]]);
   rows.push([["ℹ️ Yordam", "hp"]]);
   return ctx.card("☰ <b>Menyu</b>", kb(rows));

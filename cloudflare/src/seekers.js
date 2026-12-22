@@ -365,7 +365,9 @@ export class Seekers {
       }
       if (!allowed.has(r.user_id)) {
         const s = await getSeeker(this.db, r.user_id);
-        allowed.set(r.user_id, s && (await this.sentToday(r.user_id)) < cap && cadence(s).instant && (await this.subscribed(s)) ? s : null);
+        // do'stlarini taklif qilganlarga (3+) kuniga 2 ta qo'shimcha darhol xabar
+        const myCap = cap + ((s?.ref_n || 0) >= 3 ? 2 : 0);
+        allowed.set(r.user_id, s && (await this.sentToday(r.user_id)) < myCap && cadence(s).instant && (await this.subscribed(s)) ? { ...s, myCap } : null);
       }
       const s = allowed.get(r.user_id);
       if (!s) continue; // kechki jamlanmada boradi
@@ -375,7 +377,7 @@ export class Seekers {
         res ? 1 : 2, res?.message_id ?? null, now(), m.link ? 1 : 0, r.user_id, r.post_id);
       if (res) {
         sent++;
-        if ((await this.sentToday(s.user_id)) >= cap) allowed.set(s.user_id, null);
+        if ((await this.sentToday(s.user_id)) >= s.myCap) allowed.set(s.user_id, null);
       }
     }
     return sent;
@@ -487,18 +489,22 @@ export class Seekers {
 
 // ------------------------------------------------------------------ kanallarda kunlik dayjest
 /** Kanalda bugun joylangan eng yaxshi vakansiyalar (maosh bo'yicha). */
-export async function channelDigest(db, ch, usdRate, limit = 10) {
+export async function channelDigest(db, ch, usdRate, limit = 10, { since = null, title = null, min = 3 } = {}) {
   const rows = await db.all(`SELECT pb.message_id, p.* FROM publications pb JOIN posts p ON p.id=pb.post_id
-    WHERE pb.channel_id=? AND pb.published_at>=? AND pb.closed=0 AND p.data_json IS NOT NULL`, ch.chat_id, localDayStart());
-  const items = rows.map((r) => ({ r, d: JSON.parse(r.data_json) })).map((x) => ({ ...x, s: salaryUzs(x.d, usdRate) || 0 }))
+    WHERE pb.channel_id=? AND pb.published_at>=? AND pb.closed=0 AND p.status<>'closed' AND p.data_json IS NOT NULL`, ch.chat_id, since ?? localDayStart());
+  const seen = new Set();
+  const items = rows.filter((r) => !seen.has(r.id) && seen.add(r.id)).map((r) => ({ r, d: JSON.parse(r.data_json) }))
+    .map((x) => ({ ...x, s: salaryUzs(x.d, usdRate) || 0 }))
+    .filter((x) => !since || x.s > 0)
     .sort((a, b) => b.s - a.s || b.r.created_at - a.r.created_at).slice(0, limit);
-  if (items.length < 3) return null;
+  if (items.length < min) return null;
   const t = localNow();
-  const lines = [`📰 <b>Bugungi eng yaxshi vakansiyalar</b> — ${String(t.d).padStart(2, "0")}.${String(t.mo).padStart(2, "0")}.${t.y}`, ""];
+  const lines = [title || `📰 <b>Bugungi eng yaxshi vakansiyalar</b> — ${String(t.d).padStart(2, "0")}.${String(t.mo).padStart(2, "0")}.${t.y}`, ""];
+  const medal = ["🥇", "🥈", "🥉"];
   items.forEach(({ r, d }, i) => {
-    const title = esc((d.title || d.profession || "Vakansiya").slice(0, 70));
+    const name = esc((d.title || d.profession || "Vakansiya").slice(0, 70));
     const extra = [d.salary_text, d.location].filter(Boolean).map((x) => esc(String(x).slice(0, 50))).join(" · ");
-    lines.push(`${i + 1}. <a href="${postLink(ch, r.message_id)}">${title}</a>${extra ? " — " + extra : ""}`);
+    lines.push(`${since && i < 3 ? medal[i] : `${i + 1}.`} <a href="${postLink(ch, r.message_id)}">${name}</a>${extra ? " — " + extra : ""}`);
   });
   const bot = db.get("seeker_username");
   if (bot) lines.push("", `🔔 Kasbingiz bo'yicha yangi vakansiyalardan birinchi bo'lib xabar olish va qidirish: @${bot}`);

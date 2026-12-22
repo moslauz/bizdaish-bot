@@ -46,6 +46,8 @@ Alohida ochiq bot. Chatda doim bitta «jonli kartochka» turadi, barcha tugmalar
 - **📚 Foydali:** suhbatga tayyorlanish, kasb turi bo'yicha savollar (rezyumedagi kasbga qarab), yaxshi rezyume, firibgarlikdan saqlanish, huquqlar; rezyumeni tayyor matn qilib olish.
 - **Shikoyat (⚠️):** 1- va 3-shikoyatda admin tugmalar bilan xabar oladi. 3 ta shikoyat tushgan e'lon faqat bot ichida yashiriladi; kanaldagi post joyida qoladi, qaror adminda («Hammasi joyida» — qayta ko'rinadi).
 - **Rezyume** ixtiyoriy, tugmalar bilan 1 daqiqada to'ldiriladi, hech qayerda e'lon qilinmaydi.
+- **👥 Do'stlarni taklif qilish** (menyuda): har kimning shaxsiy havolasi bor. Do'st kanalga obuna bo'lgach hisoblanadi va taklif qilganga xabar boradi. 3 ta do'stdan keyin bonus: mos vakansiyalardan kuniga 2 tasi ko'proq darhol keladi. Admin panelda — taklif bilan kelganlar va eng faollar.
+- **🏆 Haftalik TOP-10** (yakshanba, standart 18:00): har kanalda shu hafta chiqqan, hali yopilmagan eng yuqori maoshli 10 ta vakansiya (🥇🥈🥉). Maoshli vakansiya 5 tadan kam bo'lsa chiqmaydi. Admin panelda o'chirish mumkin.
 - **Kanallarda kunlik dayjest** (standart 20:00): bugun joylangan eng yuqori maoshli 10 ta vakansiya, bot havolasi bilan. Kanalda bugun 3 tadan kam post bo'lsa chiqmaydi.
 
 ## Bepul limitlar haqida
