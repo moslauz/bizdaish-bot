@@ -184,7 +184,7 @@ async function mlView(ctx, note = "") {
   const { db } = ctx;
   const s = await ctx.app.learner.stats();
   const trust = db.get("ml_trust") || {};
-  const day = await db.one("SELECT COUNT(*) AS n FROM posts WHERE reject_detail LIKE '🧠%' AND created_at>=?", now() - 86400);
+  const day = await db.one("SELECT COUNT(*) AS n FROM posts WHERE status='rejected' AND created_at>=? AND reject_detail LIKE '🧠%'", now() - 86400);
   const pct = (x) => (x == null ? "—" : (x * 100).toFixed(1) + "%");
   const lines = ["🧠 <b>O'zi o'rganadigan model</b>", "",
     "Bot AI qarorlarini yodlab boradi va so'zlar ehtimoli bo'yicha o'z modelini tuzadi (har 3 soatda yangilanadi).",

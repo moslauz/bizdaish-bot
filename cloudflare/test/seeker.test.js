@@ -185,6 +185,7 @@ test("ish izlovchilar boti: kanal tugmasi → obuna o'zi seziladi → lenta, �
   assert.ok(!em.reply_markup.inline_keyboard.flat().some((b) => /^[lx]:/.test(b.callback_data || "")));
   // ---- yopildi — xabar tahrirlanadi
   await a.db.run("UPDATE posts SET status='closed' WHERE id=?", fresh);
+  await a.db.set("seek_closed_at", 0); // yopilganlar 5 daqiqada bir tekshiriladi
   r = await new Seekers(await app()).tick(10);
   assert.equal(r.closed, 1);
   assert.match(tg.last("editMessageText").text, /Bu vakansiya yopildi/);

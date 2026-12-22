@@ -131,7 +131,13 @@ export class Learner {
     // xavfsizlik o'lchovi: model rad etmoqchi bo'lgan postni AI ham rad etganmi (sababi boshqa bo'lsa ham)
     const ok = sure.filter((r) => r.label !== "ok").length;
     const all = rows.filter((r) => r.pred === r.label).length;
-    const cnt = await this.db.one("SELECT COUNT(*) AS n, SUM(source='admin') AS a FROM ml_examples");
+    // misollar soni butun jadvalni sanaydi — 3 soatda bir marta (natija sozlamada saqlanadi)
+    let cnt = this.db.get("ml_counts");
+    if (!cnt || now() - cnt.at > 3 * 3600) {
+      const r = await this.db.one("SELECT COUNT(*) AS n, SUM(source='admin') AS a FROM ml_examples");
+      cnt = { n: r?.n || 0, a: r?.a || 0, at: now() };
+      await this.db.set("ml_counts", cnt);
+    }
     const rejects = rows.filter((r) => r.label !== "ok").length;
     return {
       examples: cnt.n || 0,

@@ -76,7 +76,8 @@ export default {
       try { update = await req.json(); } catch { return new Response("bad", { status: 400 }); }
       let app;
       try {
-        app = await makeApp(env);
+        // kanalga qo'shilish/chiqish xabarlari ko'p keladi — ular uchun sozlamalar 30 soniya xotiradan olinadi
+        app = await makeApp(env, update.chat_member ? { cacheMs: 30_000 } : {});
         await handleUpdate(app, update);
       } catch (e) {
         console.error("update", e);

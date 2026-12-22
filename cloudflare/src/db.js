@@ -254,7 +254,8 @@ export class DB {
       // faqat tekshiriladigan manbalar (xato/o'chirilganlar indeks boshida to'planib qolmasin)
       "CREATE INDEX IF NOT EXISTS sources_check_ok ON sources(next_check_at) WHERE active=1 AND error IS NULL",
       "CREATE INDEX IF NOT EXISTS sources_ok_at ON sources(last_ok_at) WHERE active=1",
-      "CREATE INDEX IF NOT EXISTS events_kind ON events(kind, ts)"]) {
+      "CREATE INDEX IF NOT EXISTS events_kind ON events(kind, ts)",
+      "CREATE INDEX IF NOT EXISTS pub_msg ON publications(channel_id, message_id)"]) {
       try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
     }
     const cnt = await this.one("SELECT COUNT(*) AS c FROM wordlists");

@@ -505,7 +505,8 @@ export class Jobs {
   async expire() {
     const ttl = now() - Number(this.db.get("queue_ttl_hours")) * 3600;
     const rows = await this.db.all(
-      "SELECT DISTINCT p.id, p.region, p.source_id FROM queue q JOIN posts p ON p.id=q.post_id WHERE p.created_at<? LIMIT 200", ttl);
+      // navbatga qo'yilgan vaqt bo'yicha (indeks) — butun navbat o'qilmaydi; qayta chiqarilgan (pullik) post ham darhol eskirmaydi
+      "SELECT DISTINCT p.id, p.region, p.source_id FROM queue q INDEXED BY queue_time JOIN posts p ON p.id=q.post_id WHERE q.created_at<? LIMIT 200", ttl);
     const stmts = [];
     for (const r of rows) {
       stmts.push(["DELETE FROM queue WHERE post_id=?", r.id]);

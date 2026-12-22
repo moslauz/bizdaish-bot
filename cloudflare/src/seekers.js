@@ -467,7 +467,11 @@ export class Seekers {
     try {
       out.instant = await this.sendInstant(budget);
       out.daily = await this.sendDaily(Math.max(2, Math.floor(budget / 3)));
-      out.closed = await this.markClosed(3);
+      // yopilganlarni tekshirish — 5 daqiqada bir (har qadamda emas)
+      if (now() - Number(this.db.get("seek_closed_at") || 0) >= 300) {
+        await this.db.set("seek_closed_at", now());
+        out.closed = await this.markClosed(5);
+      }
       out.followup = await this.followUps(3);
       if (this.db.get("employer_enabled") !== false) {
         const { employerTick } = await import("./employer.js");
