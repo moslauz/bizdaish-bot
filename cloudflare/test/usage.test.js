@@ -113,3 +113,37 @@ test("faol soatlar: ko'rishlardan og'irlik, oraliq qisqaradi; /holat svetofori",
   const m = tg.calls.filter((c) => c.method === "sendMessage").at(-1);
   assert.match(m.text, /Tizim holati[\s\S]*🔴 <b>E'tibor kerak<\/b>[\s\S]*Taymer ishlamayapti[\s\S]*Baza \(bugun\)/);
 });
+
+test("kunlik limiti to'lgan kanal shu kun qayta sanalmaydi; AI javobi kesilsa paket kichrayadi", async () => {
+  const { env, fetchImpl } = makeEnv();
+  const a = await makeApp(env, { fetchImpl });
+  await a.db.set("night_start", "00:00"); await a.db.set("night_end", "00:00"); await a.db.set("juma_enabled", false); await a.db.set("holidays_enabled", false);
+  const t = Math.floor(Date.now() / 1000);
+  await a.db.run("INSERT INTO channels(chat_id, username, title, daily_limit, added_at) VALUES(-77, 'k', 'K', 1, ?)", t);
+  await a.db.run("INSERT INTO publications(post_id, channel_id, message_id, region, published_at) VALUES(1, -77, 1, 'namangan', ?)", t - 60);
+  await a.publisher.tick(5);
+  const { localNow } = await import("../src/publisher.js");
+  assert.equal(a.db.get("pub_full")[-77], localNow().date);
+  const before = a.db.reads;
+  await a.publisher.tick(5);
+  assert.ok(a.db.reads - before <= 2, "faqat kanallar ro'yxati o'qiladi");
+
+  // AI: 4 ta postli paket uzunlik chegarasida kesiladi → 2 talik bo'laklarga bo'linadi va eslab qolinadi
+  const { AI } = await import("../src/ai.js");
+  const ai = new AI(a.db, env, null, fetchImpl);
+  await a.db.run("DELETE FROM ai_providers");
+  await a.db.run("INSERT INTO ai_providers(kind, name, api_key, model, base_url, priority, added_at) VALUES('openai','T','k','m','https://x.test/v1',1,?)", t);
+  const sizes = [];
+  ai.callProvider = async (p, content) => {
+    const n = (content.match(/<post id=/g) || []).length;
+    sizes.push(n);
+    if (n > 2) { const { ProviderError } = await import("../src/ai.js"); throw new ProviderError("javob to'liq emas (uzunlik chegarasi)", 300); }
+    return JSON.stringify({ results: Array.from({ length: n }, (_, i) => ({ id: i + 1, is_vacancy: true })) });
+  };
+  const items = Array.from({ length: 4 }, (_, i) => ({ text: "post " + i, regionName: "Namangan" }));
+  const res = await ai.analyzeMany(items);
+  assert.equal(res.length, 4);
+  assert.deepEqual(sizes.slice(0, 2), [4, 2], "kesilgan paket ikkiga bo'linib qayta so'raldi");
+  assert.ok((await a.db.one("SELECT max_batch FROM ai_providers")).max_batch <= 2, "kichik paket eslab qolindi");
+  assert.equal((await a.db.one("SELECT fail_count FROM ai_providers")).fail_count, 0, "xizmat xato deb belgilanmadi");
+});

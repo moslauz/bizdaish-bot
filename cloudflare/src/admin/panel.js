@@ -412,6 +412,7 @@ onInput("ch_number", async (ctx, data, msg) => {
   const v = parseIntIn(msg.text, 0, 100000);
   if (!["interval_sec", "daily_limit"].includes(data.field)) return;
   await ctx.db.run(`UPDATE channels SET ${data.field}=? WHERE chat_id=?`, v || null, data.chat_id);
+  if (data.field === "daily_limit") await ctx.db.set("pub_full", {}); // limit oshirilsa — bugun yana joylay boshlaydi
   await ctx.clearState();
   await ctx.reply("✅ Saqlandi.", backToChannel(data.chat_id));
 });

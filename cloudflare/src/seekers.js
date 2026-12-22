@@ -370,7 +370,11 @@ export class Seekers {
         allowed.set(r.user_id, s && (await this.sentToday(r.user_id)) < myCap && cadence(s).instant && (await this.subscribed(s)) ? { ...s, myCap } : null);
       }
       const s = allowed.get(r.user_id);
-      if (!s) continue; // kechki jamlanmada boradi
+      if (!s) {
+        // bugun darhol yuborilmaydi — kechki jamlanmaga o'tkaziladi (har qadamda qayta o'qilmasin)
+        await this.db.run("UPDATE seek_match SET sent=3 WHERE user_id=? AND sent=0", r.user_id);
+        continue;
+      }
       const m = await vacancyCard(this.app, post, s, { mode: "notif" });
       const res = await this.sendSafe(s.user_id, "🔔 <b>Sizga mos yangi vakansiya</b>\n\n" + m.text, m.markup);
       await this.db.run("UPDATE seek_match SET sent=?, msg_id=?, sent_at=?, via_link=? WHERE user_id=? AND post_id=?",
@@ -393,7 +397,7 @@ export class Seekers {
     let sent = 0;
     for (const s of users) {
       await saveSeeker(this.db, s.user_id, { digest_day: t.date });
-      let rows = await this.db.all(`SELECT p.* FROM seek_match m JOIN posts p ON p.id=m.post_id WHERE m.user_id=? AND m.sent=0
+      let rows = await this.db.all(`SELECT p.* FROM seek_match m JOIN posts p ON p.id=m.post_id WHERE m.user_id=? AND m.sent IN (0,3)
         AND p.status IN ${ACCEPTED} AND p.data_json IS NOT NULL AND p.created_at>=? AND ${NOT_HIDDEN} ORDER BY p.created_at DESC LIMIT 30`, s.user_id, now() - 2 * 86400);
       const matched = rows.length;
       if (!rows.length && !seekerWords(s).length) {
@@ -402,7 +406,7 @@ export class Seekers {
         const ids = await buildList(this.db, { regions: regs, dislikes: seekerDislikes(s), since: localDayStart() }, 40);
         if (ids.length) rows = await this.db.all(`SELECT * FROM posts WHERE id IN (${ids.map(() => "?").join(",")})`, ...ids.map((x) => x[0]));
       }
-      await this.db.run("UPDATE seek_match SET sent=2 WHERE user_id=? AND sent=0", s.user_id);
+      await this.db.run("UPDATE seek_match SET sent=2 WHERE user_id=? AND sent IN (0,3)", s.user_id);
       if (!rows.length || !cadence(s).digest || !(await this.subscribed(s))) continue;
       rows = rows.map((p) => ({ p, sal: salaryUzs(JSON.parse(p.data_json), usd) || 0 }))
         .sort((a, b) => (matched ? b.p.created_at - a.p.created_at : b.sal - a.sal || b.p.created_at - a.p.created_at)).slice(0, 10).map((x) => x.p);

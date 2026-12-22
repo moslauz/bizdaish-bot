@@ -372,7 +372,7 @@ export class AI {
     if (choice.finish_reason === "content_filter") return null;
     let content = choice.message?.content;
     if (Array.isArray(content)) content = content.map((x) => x?.text || "").join("");
-    if (choice.finish_reason === "length") throw new ProviderError("javob to'liq emas (uzunlik chegarasi)");
+    if (choice.finish_reason === "length") throw new ProviderError("javob to'liq emas (uzunlik chegarasi)", 300);
     try { return this.shape(schema, extractJson(content || "")); } catch (e) {
       throw new ProviderError(`javobni o'qib bo'lmadi: ${String(e.message).slice(0, 150)}`);
     }
@@ -400,9 +400,19 @@ export class AI {
     if (items.length === 1) return [await this.analyze(items[0].text, items[0].regionName)];
     const one = async (p, part) => {
       const maxTokens = Math.min(16000, 1300 * part.length + 1000);
-      const raw = await this.callProvider(p, batchContent(part), null, BATCH_SCHEMA, maxTokens);
-      if (raw == null) return null;
-      try { return splitBatch(raw, part.length); } catch (e) {
+      let raw;
+      try {
+        raw = await this.callProvider(p, batchContent(part), null, BATCH_SCHEMA, maxTokens);
+      } catch (e) {
+        // javob uzunlik chegarasida kesildi — paketni kichraytirib qayta so'raymiz (har safar xato bermasin)
+        if (!(e instanceof ProviderError) || !/to'liq emas/.test(e.message) || part.length < 2) throw e;
+        raw = undefined;
+      }
+      if (raw === null) return null;
+      try {
+        if (raw === undefined) throw new Error("javob kesildi");
+        return splitBatch(raw, part.length);
+      } catch (e) {
         if (part.length < 2) throw new ProviderError(`paket javobini o'qib bo'lmadi: ${String(e.message).slice(0, 120)}`);
         // xizmat bu hajmdagi paketni uddalay olmadi: paket o'zi kichraytiriladi (eslab qolinadi) va bo'laklab qayta so'raladi
         const half = Math.max(1, Math.floor(part.length / 2));

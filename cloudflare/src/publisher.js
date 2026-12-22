@@ -95,8 +95,16 @@ export class Publisher {
       const interval = (ch.interval_sec || Number(def)) / w;
       if (ch.last_post_at && now() - ch.last_post_at < interval) continue;
       if (ch.daily_limit) {
+        // kunlik limiti to'lgan kanal shu kun qayta sanalmaydi (har 20 soniyada o'qimaslik uchun)
+        const full = this.db.get("pub_full") || {};
+        const today = localNow().date;
+        if (full[ch.chat_id] === today) continue;
         const c = await this.db.one("SELECT COUNT(*) AS c FROM publications WHERE channel_id=? AND published_at>=?", ch.chat_id, localDayStart());
-        if (c.c >= ch.daily_limit) continue;
+        if (c.c >= ch.daily_limit) {
+          for (const k of Object.keys(full)) if (full[k] !== today) delete full[k];
+          await this.db.set("pub_full", { ...full, [ch.chat_id]: today });
+          continue;
+        }
         // kunlik limit kun bo'yi teng taqsimlanadi: qolgan vaqt / qolgan postlar
         if (this.db.get("smart_pacing") !== false && ch.last_post_at && now() - ch.last_post_at < this.pace(ch.daily_limit - c.c) / w) continue;
       }

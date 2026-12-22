@@ -57,7 +57,7 @@ export class Processor {
     // Uzilib qolganlarni qaytarish
     await this.db.run("UPDATE posts SET status='new', attempts=attempts+1 WHERE status='processing' AND created_at<? AND attempts<3", now() - 600);
     await this.db.run("UPDATE posts SET status='rejected', reject_reason='error' WHERE status='processing' AND created_at<? AND attempts>=3", now() - 600);
-    const rows = await this.db.all("SELECT * FROM posts WHERE status='new' ORDER BY id LIMIT ?", limit);
+    const rows = await this.db.all("SELECT * FROM posts WHERE status='new' ORDER BY created_at LIMIT ?", limit);
     const claimed = [];
     for (const post of rows) {
       const r = await this.db.run("UPDATE posts SET status='processing' WHERE id=? AND status='new'", post.id);
