@@ -22,7 +22,6 @@ export const SCHEMA = [
     fail_count INTEGER NOT NULL DEFAULT 0,
     added_at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS sources_poll ON sources(active, next_poll_at)`,
-  `CREATE INDEX IF NOT EXISTS sources_check ON sources(next_check_at)`,
   `CREATE TABLE IF NOT EXISTS channels (
     chat_id INTEGER PRIMARY KEY,
     username TEXT,
@@ -208,10 +207,12 @@ export class DB {
     this.settings = null;
     this.cacheMs = cacheMs;
     this.reads = 0;
+    this.writes = 0;
   }
 
   count(r) {
     this.reads += Number(r?.meta?.rows_read) || 0;
+    this.writes += Number(r?.meta?.rows_written) || 0;
     return r;
   }
 
@@ -239,13 +240,17 @@ export class DB {
     for (const r of res || []) this.count(r);
   }
 
-  /** Shu ishga tushishdagi o'qishlarni kunlik hisobga qo'shadi; bugungi jami sonni qaytaradi. */
-  async flushUsage() {
-    const n = this.reads;
-    if (!n) return null;
-    this.reads = 0;
-    const r = await this.d1.prepare("INSERT INTO usage(day, reads) VALUES(?, ?) ON CONFLICT(day) DO UPDATE SET reads=reads+excluded.reads RETURNING reads")
-      .bind(utcDay(), n).all();
+  /**
+   * Shu ishga tushishdagi o'qish/yozishlarni kunlik hisobga qo'shadi; bugungi jami o'qishni qaytaradi (yozishlar — this.dayWrites).
+   * min — shundan kam bo'lsa yozilmaydi (yozish limitini tejash; kichik webhook so'rovlari hisobga kirmaydi).
+   */
+  async flushUsage(min = 1) {
+    const n = this.reads, w = this.writes + 1;
+    if (!n || n < min) return null;
+    this.reads = 0; this.writes = 0;
+    const r = await this.d1.prepare("INSERT INTO usage(day, reads, writes) VALUES(?, ?, ?) ON CONFLICT(day) DO UPDATE SET reads=reads+excluded.reads, writes=writes+excluded.writes RETURNING reads, writes")
+      .bind(utcDay(), n, w).all();
+    this.dayWrites = Number(r.results?.[0]?.writes) || 0;
     return Number(r.results?.[0]?.reads) || null;
   }
 
@@ -261,7 +266,9 @@ export class DB {
       "CREATE INDEX IF NOT EXISTS posts_region ON posts(region, created_at)",
       // faqat tekshiriladigan manbalar (xato/o'chirilganlar indeks boshida to'planib qolmasin)
       "CREATE INDEX IF NOT EXISTS sources_check_ok ON sources(next_check_at) WHERE active=1 AND error IS NULL",
-      "CREATE INDEX IF NOT EXISTS sources_ok_at ON sources(last_ok_at) WHERE active=1",
+      // yozish limitini tejash: kam foydali indekslar olib tashlanadi
+      "DROP INDEX IF EXISTS sources_ok_at", "DROP INDEX IF EXISTS sources_check",
+      "ALTER TABLE usage ADD COLUMN writes INTEGER NOT NULL DEFAULT 0",
       "CREATE INDEX IF NOT EXISTS events_kind ON events(kind, ts)",
       "CREATE INDEX IF NOT EXISTS pub_msg ON publications(channel_id, message_id)",
       // do'st taklifi: kim taklif qilgan, hisoblanganmi (obuna bo'lgach), taklif qilganlar soni

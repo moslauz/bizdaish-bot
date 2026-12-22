@@ -5,11 +5,11 @@ class Stmt {
   constructor(db, sql) { this.db = db; this.sql = sql; this.params = []; }
   bind(...p) { this.params = p.map((v) => (v === undefined ? null : typeof v === "boolean" ? Number(v) : v)); return this; }
   prep() { return this.db.prepare(this.sql); }
-  async all() { const results = this.prep().all(...this.params); return { results, meta: { rows_read: results.length } }; }
+  async all() { const st = this.prep(); const isW = !st.columns().length; if (isW) { const r = st.run(...this.params); return { results: [], meta: { rows_read: 0, rows_written: Number(r.changes) } }; } const results = st.all(...this.params); return { results, meta: { rows_read: results.length, rows_written: /^\s*(INSERT|UPDATE|DELETE)/i.test(this.sql) ? results.length : 0 } }; }
   async first() { return this.prep().get(...this.params) ?? null; }
   async run() {
     const r = this.prep().run(...this.params);
-    return { meta: { last_row_id: Number(r.lastInsertRowid), changes: Number(r.changes), rows_read: Number(r.changes) } };
+    return { meta: { last_row_id: Number(r.lastInsertRowid), changes: Number(r.changes), rows_read: Number(r.changes), rows_written: Number(r.changes) } };
   }
 }
 

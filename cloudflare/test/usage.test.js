@@ -44,7 +44,7 @@ test("80% dan keyin tejamkor rejim, admin bir marta ogohlantiriladi", async () =
   assert.equal(r.lvl, 1);
   assert.ok("checked" in r);
   r = await step(await app(660), 5);
-  const warns = () => tg.byMethod("sendMessage").filter((c) => /Baza o'qishlari|Tejamkor/.test(c.text));
+  const warns = () => tg.byMethod("sendMessage").filter((c) => /baza (o'qish|yozish)|Tejamkor/i.test(c.text));
   assert.equal(warns().length, 1);
 
   r = await step(await app(900), 8);
@@ -175,4 +175,29 @@ test("AI zaxirasi: ishlamayotgan xizmat oxirga suriladi va dam oladi; ogohlantir
   // haftalik hisobot matni
   const txt = await a.jobs.businessText();
   assert.match(txt, /Haftalik hisobot[\s\S]*Kanallarga chiqdi[\s\S]*Daromad[\s\S]*AI: 1\/2 ishlayapti/);
+});
+
+test("yozish limiti: yozishlar sanaladi, 80% da tejamkor rejim; manba o'qilganda ortiqcha ustun yozilmaydi", async () => {
+  const { env, fetchImpl } = makeEnv();
+  const a = await makeApp(env, { fetchImpl });
+  await a.db.run("INSERT INTO settings(key, value) VALUES('x', '1')");
+  assert.ok(a.db.writes >= 1, "yozish sanaldi");
+  await a.db.set("admin_id", 777);
+  await a.db.set("db_write_budget", 1000);
+  const b = await makeApp(env, { fetchImpl });
+  b.usage = { day: utcDay(), reads: 10, writes: 850 };
+  const r = await step(b, 2);
+  assert.equal(r.lvl, 2);
+  assert.ok(!("checked" in r));
+  // okUpdate: xato bo'lmasa error/fail_count yozilmaydi
+  const t = Math.floor(Date.now() / 1000);
+  await a.db.run("INSERT INTO sources(username, title, region, added_at) VALUES('s1', 'S1', 'namangan', ?)", t);
+  const s = await a.db.one("SELECT * FROM sources WHERE username='s1'");
+  const sql = [];
+  const orig = a.db.run.bind(a.db);
+  a.db.run = (q, ...p) => { sql.push(q); return orig(q, ...p); };
+  await a.poller.okUpdate(s, 10, "S1", t + 600);
+  assert.ok(!/error=NULL/.test(sql[0]) && !/title=/.test(sql[0]), sql[0]);
+  await a.poller.okUpdate({ ...s, error: "x" }, 11, "S1 yangi", t + 600);
+  assert.match(sql[1], /title=\?, error=NULL, fail_count=0/);
 });

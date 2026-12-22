@@ -6,7 +6,7 @@ import { back, confirm, esc, kb, mainMenu, on, onCommand, onInput, parseIntIn, r
 import { setupSummary } from "./setup.js";
 import { kqExclude } from "../kqsync.js";
 import { localNow } from "../publisher.js";
-import { budgetOf, fmtK, usageLevel, utcDay } from "../usage.js";
+import { budgetOf, fmtK, usageLevel, utcDay, writeBudgetOf } from "../usage.js";
 
 const PAGE = 10;
 
@@ -38,7 +38,8 @@ async function status(ctx) {
   const lastRun = sched ? Math.max(0, now() - sched.at) : null;
   // baza o'qishlari (bugun, UTC kun)
   const b = budgetOf(db);
-  const me = (await db.one("SELECT reads FROM usage WHERE day=?", utcDay()))?.reads || 0;
+  const urow = await db.one("SELECT reads, writes FROM usage WHERE day=?", utcDay());
+  const me = urow?.reads || 0, mw = urow?.writes || 0;
   let kq = null;
   if (app.env.KQ && db.get("kq_key")) {
     try {
@@ -46,7 +47,8 @@ async function status(ctx) {
       if (r.ok) kq = await r.json();
     } catch { /* javob bermadi */ }
   }
-  const lvl = usageLevel(me, b);
+  const wb = writeBudgetOf(db);
+  const lvl = Math.max(usageLevel(me, b), usageLevel(mw, wb));
   const seek = db.get("seeker_token")
     ? await db.one("SELECT (SELECT COUNT(*) FROM seekers WHERE joined_at>=?) AS nw, (SELECT COUNT(*) FROM seek_apply WHERE at>=?) AS ap", now() - 86400, now() - 86400)
     : null;
@@ -59,8 +61,9 @@ async function status(ctx) {
   if (aiOn && !app.ai.available) red.push(["AI ishlamayapti — postlar kutib turibdi", "🤖 AI xizmatlari → yangi bepul AI qo'shing."]);
   else if (aiOn && aiw?.n && (aiw.ok || 0) < 2) yellow.push([`AI zaxirasi kam: ${aiw.ok || 0} ta ishlayapti`, "🤖 AI xizmatlari → 📚 Bepul AI'lar dan yana bittasini qo'shing."]);
   else if (streak >= 5) yellow.push(["AI tez-tez xato beryapti", "🤖 AI xizmatlarida zaxira AI qo'shing."]);
-  if (lvl >= 2) red.push([`Baza limiti ${Math.round((me / b) * 100)}% — tejamkor rejim`, "Hech narsa qilish shart emas: 05:00 da o'zi tiklanadi."]);
-  else if (lvl === 1) yellow.push([`Baza limiti ${Math.round((me / b) * 100)}%`, "Kuzatyapman, hozircha harakat shart emas."]);
+  const lp = Math.round(Math.max(me / b, mw / wb) * 100);
+  if (lvl >= 2) red.push([`Baza limiti ${lp}% — tejamkor rejim`, "Hech narsa qilish shart emas: 05:00 da o'zi tiklanadi."]);
+  else if (lvl === 1) yellow.push([`Baza limiti ${lp}%`, "Kuzatyapman, hozircha harakat shart emas."]);
   if (src.c && (src.e || 0) > src.c * 0.2) yellow.push([`${src.e} ta manba o'qilmayapti`, "📍 Viloyatlar bo'limida xato manbalarni ko'ring (bot ularni o'chirmaydi)."]);
   if (waiting.c > 100) yellow.push([`AI tekshiruvini ${waiting.c} ta post kutyapti`, "AI limiti tugagan bo'lishi mumkin — zaxira AI qo'shing."]);
   if (queue.c > 300) yellow.push([`Navbatda ${queue.c} ta post`, "Kanal oraliqlarini qisqartirish mumkin (⚙️ Sozlamalar)."]);
@@ -77,7 +80,7 @@ async function status(ctx) {
     `📋 Navbat: ${queue.c} ta · AI kutayotgan: ${waiting.c} ta`,
     `📈 24 soatda: 📥 ${today.r || 0} keldi, ✅ ${today.p || 0} joylandi`,
     `⏱ Taymer: ${lastRun == null ? "—" : lastRun < 600 ? "✅ ishlayapti" : `⚠️ ${Math.round(lastRun / 60)} daqiqadan beri jim`}`,
-    `🗄 Baza (bugun): Bizda ish ${fmtK(me)} / ${fmtK(b)}${kq?.reads != null ? ` · Kanal qidiruv ${fmtK(kq.reads)} / ${fmtK(kq.budget)}` : ""}`);
+    `🗄 Baza (bugun): Bizda ish o'qish ${fmtK(me)} / ${fmtK(b)}, yozish ${fmtK(mw)} / ${fmtK(wb)}${kq?.reads != null ? ` · Kanal qidiruv ${fmtK(kq.reads)} / ${fmtK(kq.budget)}` : ""}`);
   if (seek) text.push(`👤 Izlovchilar boti (24 soat): +${seek.nw || 0} foydalanuvchi · 📨 ${seek.ap || 0} murojaat`);
   if (sched?.errors?.length) text.push("", "Oxirgi xatolar:", ...sched.errors.map((e) => "• " + esc(e)));
   await ctx.show(text.join("\n"), kb([[["🔄 Yangilash", "status"]], back()]));

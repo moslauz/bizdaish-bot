@@ -60,13 +60,19 @@ export class Scheduler extends DurableObject {
       fatal = e;
       res = { n, at: now(), errors: [String(e.message || e)] };
     }
-    // o'qishlarni hisobga yozish (bugungi jami — keyingi qadamlarda rejimni tanlash uchun)
+    // o'qish/yozishlarni hisobga yozish — 3 qadamda bir (yozish limitini tejash), oradagilar xotirada yig'iladi
     if (app) {
-      try {
-        const total = await app.db.flushUsage();
-        if (total) await st.put("usage", { day: utcDay(), reads: total });
-      } catch (e) {
-        if (isLimitErr(e)) fatal ||= e;
+      this.carry ||= { r: 0, w: 0 };
+      this.carry.r += app.db.reads; this.carry.w += app.db.writes;
+      if (n % 3 === 0) {
+        app.db.reads = this.carry.r; app.db.writes = this.carry.w;
+        this.carry = { r: 0, w: 0 };
+        try {
+          const total = await app.db.flushUsage();
+          if (total) await st.put("usage", { day: utcDay(), reads: total, writes: app.db.dayWrites || 0 });
+        } catch (e) {
+          if (isLimitErr(e)) fatal ||= e;
+        }
       }
     }
     await st.put("last", res);

@@ -84,7 +84,7 @@ export default {
         if (!app && !isLimitErr(e)) throw e;
         if (isLimitErr(e)) ctx.waitUntil(limitReply(env.BOT_TOKEN, update, LIMIT_TEXT_ADMIN));
       }
-      if (app) ctx.waitUntil(app.db.flushUsage().catch(() => {}));
+      if (app) ctx.waitUntil(app.db.flushUsage(30).catch(() => {}));
       ctx.waitUntil(sched(env).fetch("https://do/kick").catch(() => {}));
       return new Response("ok");
     }
@@ -108,7 +108,7 @@ export default {
         console.error("seeker", e);
         if (isLimitErr(e)) ctx.waitUntil(limitReply(token, update, LIMIT_TEXT_USER));
       }
-      ctx.waitUntil(app.db.flushUsage().catch(() => {}));
+      ctx.waitUntil(app.db.flushUsage(30).catch(() => {}));
       return new Response("ok");
     }
     if (url.pathname === "/") return new Response("Bizda ish bot ishlayapti ✅", { headers: { "content-type": "text/plain; charset=utf-8" } });
@@ -130,7 +130,7 @@ export default {
         else if (cmd === "remove") result = await removePosts(await makeApp(env), m.body.ids || [], m.body.reason);
         else if (cmd === "aitest") { const app = await makeApp(env); await app.ai.load(); result = await app.ai.test(Number(m.body.id)); }
         else if (cmd === "ailist") { const app = await makeApp(env); result = await app.ai.listModels(Number(m.body.id)); }
-        else if (cmd === "migrate") { const app = await makeApp(env); await app.db.migrate(); result = "ok"; }
+        else if (cmd === "migrate") { const app = await makeApp(env, { migrate: true }); await app.db.migrate(); result = "ok"; }
         else result = "noma'lum buyruq";
         const app = await makeApp(env);
         await app.db.set("ctl_result", { cmd, at: Date.now(), result });

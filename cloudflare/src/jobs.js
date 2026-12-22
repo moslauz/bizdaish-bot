@@ -10,7 +10,7 @@ import { fetchChannel } from "./tme.js";
 import { kqSync } from "./kqsync.js";
 import { channelDigest } from "./seekers.js";
 import { searchText } from "./stext.js";
-import { budgetOf, fmtK, utcDay } from "./usage.js";
+import { budgetOf, fmtK, utcDay, writeBudgetOf } from "./usage.js";
 import { rebuildSalaryStats } from "./seekextra.js";
 import { rebuildLeads } from "./leads.js";
 import { autoLimits, dailyLists } from "./lists.js";
@@ -63,7 +63,8 @@ export class Jobs {
     const times = this.db.get("job_times") || {};
     if (now() - (times[name] || 0) < every) return false;
     times[name] = now();
-    await this.db.set("job_times", times);
+    // yozish limitini tejash: vaqtlar bir ishga tushishda bir marta yoziladi (run() oxirida)
+    if (this.batchTimes) { this.db.settings.job_times = times; this.timesDirty = true; } else await this.db.set("job_times", times);
     return true;
   }
 
@@ -103,6 +104,16 @@ export class Jobs {
       ["hours", 86400, () => this.hourWeights()],
       ["salary", 86400, () => rebuildSalaryStats(this.db, Number(this.db.get("usd_rate")) || 12800)],
     ];
+    this.batchTimes = !!this.db.settings;
+    try {
+      await this.runSteps(steps);
+    } finally {
+      if (this.timesDirty) { this.timesDirty = false; await this.db.set("job_times", this.db.get("job_times")); }
+      this.batchTimes = false;
+    }
+  }
+
+  async runSteps(steps) {
     for (const [name, every, fn] of steps) {
       if (this.left < 5) break;
       if (!(await this.due(name, every))) continue;
@@ -376,8 +387,8 @@ export class Jobs {
     const day = utcDay(Date.now() - 86400_000);
     const pct = (a, b) => `${Math.round((a / b) * 100)}%`;
     const lines = [];
-    const me = await this.db.one("SELECT reads FROM usage WHERE day=?", day);
-    if (me) lines.push(`• Bizda ish: ${fmtK(me.reads)} / ${fmtK(budgetOf(this.db))} (${pct(me.reads, budgetOf(this.db))})`);
+    const me = await this.db.one("SELECT reads, writes FROM usage WHERE day=?", day);
+    if (me) lines.push(`• Bizda ish: o'qish ${fmtK(me.reads)} / ${fmtK(budgetOf(this.db))} (${pct(me.reads, budgetOf(this.db))}), yozish ${fmtK(me.writes || 0)} / ${fmtK(writeBudgetOf(this.db))} (${pct(me.writes || 0, writeBudgetOf(this.db))})`);
     const key = this.db.get("kq_key");
     if (this.kq && key) {
       try {
@@ -389,7 +400,7 @@ export class Jobs {
       } catch { /* kanal qidiruv javob bermadi */ }
     }
     if (!lines.length) return "";
-    return "🗄 <b>Baza o'qishlari (kecha):</b>\n" + lines.join("\n") + "\n<i>Akkaunt limiti kuniga 5 mln (boshqa loyihalar bilan umumiy).</i>";
+    return "🗄 <b>Baza (kecha):</b>\n" + lines.join("\n") + "\n<i>Akkaunt limiti: kuniga 5 mln o'qish va 100 ming yozish (boshqa loyihalar bilan umumiy).</i>";
   }
 
   async dailyReport() {
@@ -743,7 +754,7 @@ export class Jobs {
     const active = s.total || 0;
     if (active >= 5 && lt.h >= 10 && lt.h < 22) {
       const last = await this.db.one("SELECT MAX(ts) AS t FROM events WHERE kind='received'");
-      const lastOk = await this.db.one("SELECT MAX(last_ok_at) AS t FROM sources INDEXED BY sources_ok_at WHERE active=1");
+      const lastOk = await this.db.one("SELECT MAX(last_ok_at) AS t FROM sources WHERE active=1");
       if (!last.t || now() - last.t > 3 * 3600) {
         const why = !lastOk.t || now() - lastOk.t > 1800 ? "manbalar o'qilmayapti (t.me bilan aloqa yoki cheklov)" : "manbalar o'qilyapti, lekin yangi post yo'q";
         await this.notify(`🚨 <b>3 soatdan beri birorta yangi post kelmadi.</b>\nSabab: ${why}.\nManbalar: ${active} ta faol.`, "no_posts", 3 * 3600);

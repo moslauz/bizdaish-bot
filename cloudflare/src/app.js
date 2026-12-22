@@ -10,9 +10,9 @@ import { Publisher } from "./publisher.js";
 import { Seekers } from "./seekers.js";
 import { ensureSeekerWebhook } from "./seekersetup.js";
 import { Bot } from "./tg.js";
-import { budgetOf, fmtK, isLimitErr, usageLevel, utcDay } from "./usage.js";
+import { budgetOf, fmtK, isLimitErr, usageLevel, utcDay, writeBudgetOf } from "./usage.js";
 
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 18;
 export const ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member", "chat_member"];
 
 export async function sha256hex(s) {
@@ -25,18 +25,21 @@ export async function webhookSecret(token) {
   return (await sha256hex("bizdaish-webhook:" + token)).slice(0, 48);
 }
 
-export async function makeApp(env, { fetchImpl = fetch, cacheMs = 0 } = {}) {
+export async function makeApp(env, { fetchImpl = fetch, cacheMs = 0, migrate = false } = {}) {
   const db = new DB(env.DB, { cacheMs });
+  let fresh = false;
   try {
     await db.load();
   } catch (e) {
     if (isLimitErr(e)) throw e;
     await db.migrate();
+    fresh = true;
     db.settings = null;
     await db.load();
   }
-  if (db.get("schema_v") !== SCHEMA_VERSION) {
-    await db.migrate();
+  // sxema yangilanishi faqat taymerda (Scheduler) — bir vaqtda bir necha joyda ishlab yozish limitini yemasin
+  if (db.get("schema_v") !== SCHEMA_VERSION && (fresh || cacheMs || migrate)) {
+    if (!fresh) await db.migrate();
     await db.set("schema_v", SCHEMA_VERSION);
     if (!db.get("claim_code")) {
       const code = [...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -110,11 +113,13 @@ export async function step(app, n) {
   }
   const { db } = app;
   // baza o'qishlari: 60% — ogohlantirish, 80% — tejamkor rejim (00:00 UTC da o'zi oddiy rejimga qaytadi)
-  const u = app.usage && app.usage.day === utcDay() ? app.usage.reads : 0;
-  const lvl = usageLevel(u, budgetOf(db));
+  const today = app.usage && app.usage.day === utcDay();
+  const u = today ? app.usage.reads : 0;
+  const wr = today ? app.usage.writes || 0 : 0;
+  const lvl = Math.max(usageLevel(u, budgetOf(db)), usageLevel(wr, writeBudgetOf(db)));
   if (lvl) {
     out.lvl = lvl;
-    await run("usage", () => usageWarn(app, u, lvl));
+    await run("usage", () => usageWarn(app, u, lvl, wr));
   }
   const eco = lvl >= 2;
   await run("webhook", async () => (await ensureWebhook(app))?.ok ?? null);
@@ -126,7 +131,8 @@ export async function step(app, n) {
     });
   }
   if (out.phase === 0) {
-    await run("polled", () => app.poller.pollDue(Number(db.get("poll_batch")) || 8));
+    // tejamkor rejimda manbalar 2 baravar siyrak o'qiladi (eng ko'p yozadigan ish)
+    if (!eco || n % 6 === 0) await run("polled", () => app.poller.pollDue(Number(db.get("poll_batch")) || 8));
   } else if (out.phase === 1) {
     await run("processed", () => app.processor.processPending(Number(db.get("process_batch")) || 10));
   } else {
@@ -141,19 +147,21 @@ export async function step(app, n) {
 }
 
 /** Kuniga bir marta har bosqich uchun adminga xabar. */
-async function usageWarn(app, reads, lvl) {
+async function usageWarn(app, reads, lvl, writes = 0) {
   const { db } = app;
   const key = `${utcDay()}:${lvl}`;
   const prev = String(db.get("usage_warned") || "");
   if (prev >= key) return false;
   await db.set("usage_warned", key);
-  const b = budgetOf(db);
-  const pct = Math.round((reads / b) * 100);
+  const b = budgetOf(db), wb = writeBudgetOf(db);
+  const byWrites = writes / wb > reads / b;
+  const pct = Math.round((byWrites ? writes / wb : reads / b) * 100);
+  const what = byWrites ? `yozishlar ${pct}% (${fmtK(writes)} / ${fmtK(wb)})` : `o'qishlar ${pct}% (${fmtK(reads)} / ${fmtK(b)})`;
   const text = lvl >= 2
-    ? `🟠 <b>Tejamkor rejim yoqildi.</b> Bugun baza o'qishlari ${pct}% ga yetdi (${fmtK(reads)} / ${fmtK(b)}).\n`
+    ? `🟠 <b>Tejamkor rejim yoqildi.</b> Bugun baza ${what}.\n`
       + "Postlar chiqishda davom etadi; tahrir/o'chirish tekshiruvi to'xtatildi, rejali ishlar siyraklashdi. "
       + "Soat 05:00 da (Toshkent) o'zi oddiy rejimga qaytadi."
-    : `🟡 Baza o'qishlari bugun ${pct}% ga yetdi (${fmtK(reads)} / ${fmtK(b)}). Hozircha hammasi joyida, kuzatib turibman.`;
+    : `🟡 Bugun baza ${what}. Hozircha hammasi joyida, kuzatib turibman.`;
   await app.notify(text);
   return true;
 }

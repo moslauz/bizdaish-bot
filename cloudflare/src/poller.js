@@ -74,9 +74,7 @@ export class Poller {
       // Birinchi marta: eski postlar olinmaydi, faqat bundan keyingilari.
       const { posts, title } = await this.get(s.username);
       const last = posts.length ? posts[posts.length - 1].id : 0;
-      await this.db.run(
-        "UPDATE sources SET last_id=?, title=COALESCE(?, title), last_ok_at=?, error=NULL, fail_count=0, next_poll_at=? WHERE id=?",
-        last, title, now(), this.nextPoll(), s.id);
+      await this.okUpdate(s, last, title, this.nextPoll());
       return 0;
     }
     const { posts, title } = await this.get(s.username, { after: s.last_id });
@@ -87,9 +85,7 @@ export class Poller {
     const last = fresh.length ? fresh[fresh.length - 1].id : s.last_id;
     // 20 tadan ko'p yangi post bo'lsa — keyingisi darhol olinadi
     const next = fresh.length >= 15 ? now() : this.nextPoll();
-    await this.db.run(
-      "UPDATE sources SET last_id=?, title=COALESCE(?, title), last_ok_at=?, error=NULL, fail_count=0, next_poll_at=? WHERE id=?",
-      last, title, now(), next, s.id);
+    await this.okUpdate(s, last, title, next);
     return n;
   }
 
@@ -114,6 +110,14 @@ export class Poller {
   }
 
   /** Yaqinda olingan postlar hamkor kanalda o'chirilgan yoki tahrirlanganini tekshiradi. */
+  /** Muvaffaqiyatli o'qishdan keyin: xato ustunlari faqat o'zgargan bo'lsa yoziladi (indeks yozuvlarini tejash). */
+  async okUpdate(s, last, title, next) {
+    const reset = s.error != null || s.fail_count ? ", error=NULL, fail_count=0" : "";
+    const t = title && title !== s.title ? title : null;
+    await this.db.run(`UPDATE sources SET last_id=?, last_ok_at=?, next_poll_at=?${t ? ", title=?" : ""}${reset} WHERE id=?`,
+      ...(t ? [last, now(), next, t, s.id] : [last, now(), next, s.id]));
+  }
+
   async checkChanges(limit) {
     if (now() < (this.db.get("tme_backoff_until") || 0)) return 0;
     const since = now() - TRACK_HOURS * 3600;
