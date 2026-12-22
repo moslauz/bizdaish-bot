@@ -38,6 +38,7 @@ export function mainMenu() {
     [["📊 Statistika", "st"], ["⚙️ Sozlamalar", "se"]],
     [["🤖 AI xizmatlari", "ai"], ["🧭 Sozlash ro'yxati", "setup"]],
     [["👤 Ish izlovchilar boti", "sk"], ["🩺 Holat", "status"]],
+    [["🎯 Potensial mijozlar", "ld"]],
   ]);
 }
 

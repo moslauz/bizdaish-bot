@@ -81,6 +81,37 @@ AI limitini tejash uchun yana ikkita narsa ishlaydi:
 - **⭐ Brend paket (30 kun):** e'lonlarda «✅ Tasdiqlangan ish beruvchi» belgisi, belgilangan sondagi e'lon admin navbatisiz (AI tekshiruvi baribir bor), bepul pinlar, navbatda oldinroq. Tugashiga 3 kun qolganda eslatma.
 - Pin uchun bot kanalda «Xabarlarni qadash» huquqiga ega bo'lishi kerak.
 
+## 🎯 Potensial mijozlar (bosh menyuda)
+
+Manba kanallarda oxirgi 30 kunda ko'p va qayta-qayta vakansiya bergan ish beruvchilar (telefon bo'yicha), ball bo'yicha tartiblangan. Har kuni o'zi yangilanadi.
+Har birida: telefon, Telegram, viloyatlar, qaysi kasblarni izlayapti, nechta e'lon. «✉️ Taklif matni» — tayyor xabar (bepul joylash havolasi bilan); Telegrami bo'lsa — bir bosishda yozish oynasi.
+Holat: 🆕 yangi → 📞 bog'lanildi → 🤝 mijoz / ❌ qiziqmadi, izoh qoldirish mumkin. Botdan e'lon bergan ish beruvchi o'zi «mijoz» bo'ladi.
+
+## 📋 Kun yakuni ro'yxatlari va avtomatik limit
+
+- **Ro'yxatlar** (standart 21:00): limit sabab kanalga chiqmay qolgan vakansiyalar 20 tadan ro'yxat-postlarga yig'iladi (kanalga ko'pi bilan 5 ta). Har bir vakansiya botda ochiladi (to'liq matn va aloqa). Umumiy kanalda faqat viloyat kanali yo'q e'lonlar, viloyatlar bo'yicha guruhlangan. Sig'maganlari — «botda qidiring».
+- **Avtomatik limit** (dushanba): ro'yxatga vakansiya ortib qolgan va bir post ko'rishlari tushmagan bo'lsa — kunlik limit +2; ko'rishlar 20%+ tushsa — −2. Siz qo'ygan qiymatdan pastga tushmaydi, ko'pi bilan 2 baravar (40 gacha). O'zgarishlar haqida xabar keladi.
+- **Kanallar o'zaro reklamasi** (chorshanba 12:00): har kanalda barcha kanallarimiz ro'yxati (obunachilar, haftalik vakansiyalar).
+- Uchalasi ⚙️ Sozlamalarda yoqiladi/o'chiriladi.
+
+## 🕵️ Shubhali raqamlar
+
+AI firibgarlik deb topgan 2 ta e'lon yoki 3 ta shikoyat bo'lgan raqam «shubhali» bo'ladi: shu raqamli yangi e'lonlar kanalga chiqmay ushlab turiladi, sizga «🚫 Qora ro'yxatga / ✅ Ishonchli» tugmalari bilan xabar keladi. Botda bunday e'lonlarda ogohlantirish chiqadi. Qora ro'yxatga faqat siz qo'shasiz.
+
+## 📣 Reklama (reklamachi o'zi, izlovchilar botida)
+
+Menyuda «📣 Kanallarda reklama»: kanallar (narx obunachilar soniga qarab: «💰 Reklama → 💵 Narxlar» dagi 1000 obunachi narxi) → bo'sh vaqtlar (kalendar, kunlik limit, tungi va Juma tanaffusi hisobga olinadi) → pin (+50%) → post (matn yoki rasm) → halollik tekshiruvi → narx → chek. Siz «✅ To'lov keldi» bosasiz — reklama rejalashtiriladi, chiqqach va 24 soatdan keyin reklamachiga natija boradi. Ishlashi uchun: 1000 obunachi narxi va to'lov rekviziti kiritilgan bo'lishi kerak.
+
+## 🔎 Inline qidiruv va yaqin ish
+
+- **Inline:** @BotFather → /setinline → izlovchilar boti → masalan «kasb yozing…». Shundan keyin istalgan chatda `@bot sotuvchi` — vakansiyalar chiqadi; kartochkadagi «📤 Ulashish» vakansiyani istalgan chatga kartochka bo'lib yuboradi.
+- **Yaqin ish:** ⚙️ Sozlamalar → 🏠 Yaqin joy (tuman/shahar yoki joylashuv). Yaqin ishlar oldinda, kartochkada «🏠 Sizga yaqin» yoki «~N km».
+
+## ⚙️ AI zaxirasi va haftalik hisobot
+
+- 5+ marta ketma-ket xato bergan AI navbat oxiriga o'tadi, surunkali ishlamasa — 2 soat dam oladi va o'zi qayta sinaladi. Oxirgi 6 soatda 2 tadan kam AI ishlagan bo'lsa — eslatma (12 soatda bir).
+- Dushanba 09:00 — haftalik hisobot: obunachilar, chiqqan postlar, talabgir kasblar, izlovchilar boti, murojaatlar, ish beruvchilar, daromad, AI va baza.
+
 ## 🩺 /holat va faol soatlar
 
 - **/holat** (yoki menyudagi «🩺 Holat»): svetofor (🟢/🟡/🔴), har bir muammo va uni hal qilish yo'li, ikkala botning bugungi baza o'qishlari, AI, navbat, kanallar, izlovchilar boti.

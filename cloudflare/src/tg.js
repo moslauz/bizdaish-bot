@@ -51,6 +51,6 @@ export class Bot {
 export function kb(rows) {
   return {
     inline_keyboard: rows.filter((r) => r && r.length).map((row) => row.map(([text, data]) =>
-      /^https?:\/\//.test(data) ? { text, url: data } : { text, callback_data: data })),
+      typeof data === "object" ? { text, ...data } : /^https?:\/\//.test(data) ? { text, url: data } : { text, callback_data: data })),
   };
 }

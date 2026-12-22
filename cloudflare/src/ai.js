@@ -199,7 +199,9 @@ export class AI {
   async run(callOne, needsVision = false) {
     await this.load();
     const errors = [];
-    for (const p of this.active) {
+    // ketma-ket 5+ marta xato bergan xizmatlar navbat oxiriga (ishlayotganlari birinchi)
+    const order = [...this.active].sort((a, b) => ((a.fail_streak || 0) >= 5) - ((b.fail_streak || 0) >= 5));
+    for (const p of order) {
       if (needsVision && !(KINDS[p.kind] || KINDS.openai).vision) continue;
       if (p.skip_until > now()) continue;
       try {
@@ -220,14 +222,18 @@ export class AI {
 
   async markOk(p) {
     p.skip_until = 0;
-    await this.db.run("UPDATE ai_providers SET ok_count=ok_count+1, last_ok_at=?, skip_until=0 WHERE id=?", now(), p.id);
+    p.fail_streak = 0;
+    await this.db.run("UPDATE ai_providers SET ok_count=ok_count+1, last_ok_at=?, skip_until=0, fail_streak=0 WHERE id=?", now(), p.id);
   }
 
   async markFail(p, e) {
-    const until = e.cooldown ? now() + e.cooldown : 0;
+    p.fail_streak = (p.fail_streak || 0) + 1;
+    let until = e.cooldown ? now() + e.cooldown : 0;
+    // surunkali ishlamayotgan xizmat (10+ ketma-ket xato, 6 soatdan beri javob yo'q) — 2 soat dam oladi, keyin o'zi qayta sinaladi
+    if (p.fail_streak >= 10 && (!p.last_ok_at || now() - p.last_ok_at > 6 * 3600)) until = Math.max(until, now() + 2 * 3600);
     p.skip_until = until;
     await this.db.run(
-      "UPDATE ai_providers SET fail_count=fail_count+1, last_error=?, last_error_at=?, skip_until=? WHERE id=?",
+      "UPDATE ai_providers SET fail_count=fail_count+1, last_error=?, last_error_at=?, skip_until=?, fail_streak=fail_streak+1 WHERE id=?",
       e.message.slice(0, 300), now(), until, p.id);
     if (e.alert && this.notify) {
       await this.notify(`🤖 AI xizmati ishlamayapti: <b>${p.name}</b>\n${e.message.slice(0, 300)}\n\nAdmin panel → 🤖 AI xizmatlari bo'limida tekshiring.`, `ai_alert_${p.id}`);

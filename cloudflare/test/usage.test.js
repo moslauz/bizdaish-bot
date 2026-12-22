@@ -147,3 +147,32 @@ test("kunlik limiti to'lgan kanal shu kun qayta sanalmaydi; AI javobi kesilsa pa
   assert.ok((await a.db.one("SELECT max_batch FROM ai_providers")).max_batch <= 2, "kichik paket eslab qolindi");
   assert.equal((await a.db.one("SELECT fail_count FROM ai_providers")).fail_count, 0, "xizmat xato deb belgilanmadi");
 });
+
+test("AI zaxirasi: ishlamayotgan xizmat oxirga suriladi va dam oladi; ogohlantirish; haftalik hisobot", async () => {
+  const { env, tg, fetchImpl } = makeEnv();
+  const a = await makeApp(env, { fetchImpl });
+  await a.db.set("admin_id", 777);
+  await a.db.set("ai_enabled", true);
+  const t = Math.floor(Date.now() / 1000);
+  await a.db.run("DELETE FROM ai_providers");
+  await a.db.run("INSERT INTO ai_providers(id, kind, name, api_key, model, base_url, priority, added_at, fail_streak, last_ok_at) VALUES(1,'openai','Yomon','k','m','https://x.test/v1',1,?,9,?)", t, t - 86400);
+  await a.db.run("INSERT INTO ai_providers(id, kind, name, api_key, model, base_url, priority, added_at, last_ok_at) VALUES(2,'openai','Yaxshi','k','m','https://y.test/v1',2,?,?)", t, t - 60);
+  const { AI, ProviderError } = await import("../src/ai.js");
+  const ai = new AI(a.db, env, null, fetchImpl);
+  const tried = [];
+  ai.callProvider = async (p) => { tried.push(p.name); if (p.name === "Yomon") throw new ProviderError("xato"); return { ok: 1 }; };
+  await ai.run((p) => ai.callProvider(p));
+  assert.deepEqual(tried, ["Yaxshi"], "ketma-ket xato bergan xizmat oxirga surildi — ishlayotgani birinchi");
+  // yomonini majburan sinaymiz: 10-xato — 2 soat dam
+  const p1 = ai.get(1);
+  await ai.markFail(p1, new ProviderError("xato"));
+  const r = await a.db.one("SELECT fail_streak, skip_until FROM ai_providers WHERE id=1");
+  assert.equal(r.fail_streak, 10);
+  assert.ok(r.skip_until > t + 3600);
+  // faqat bitta ishlayapti — ogohlantirish
+  assert.equal(await a.jobs.aiHealth(), 1);
+  assert.ok(tg.calls.some((c) => /AI zaxirasi kam/.test(c.text || "")));
+  // haftalik hisobot matni
+  const txt = await a.jobs.businessText();
+  assert.match(txt, /Haftalik hisobot[\s\S]*Kanallarga chiqdi[\s\S]*Daromad[\s\S]*AI: 1\/2 ishlayapti/);
+});

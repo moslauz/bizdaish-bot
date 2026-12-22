@@ -272,6 +272,8 @@ async function settingsMenu(ctx) {
     [["🤖 AI tekshiruvi: " + (db.get("ai_enabled") ? "✅" : "❌"), "tg:ai_enabled"]],
     [["⏱ Interval (viloyat)", "set:interval_region_sec"], ["⏱ Interval (umumiy)", "set:interval_general_sec"]],
     [["⏰ Faol soatlarga moslash: " + (db.get("smart_hours") !== false ? "✅" : "❌"), "tg:smart_hours"]],
+    [["📋 Kun yakuni ro'yxatlari: " + (db.get("day_lists") !== false ? "✅" : "❌"), "tg:day_lists"], ["📈 Avto-limit: " + (db.get("auto_limit") !== false ? "✅" : "❌"), "tg:auto_limit"]],
+    [["📢 Kanallar o'zaro reklamasi (chorshanba): " + (db.get("cross_promo") !== false ? "✅" : "❌"), "tg:cross_promo"]],
     [["🌙 Tungi tanaffus", "tm:night"], ["🕌 Juma vaqti", "tm:juma"]],
     [["🕌 Juma tanaffusi: " + (db.get("juma_enabled") ? "✅" : "❌"), "tg:juma_enabled"]],
     [["🎉 Bayramlar", "hol"], ["📡 Tekshirish oralig'i", "set:poll_interval_sec"]],
@@ -283,7 +285,7 @@ async function settingsMenu(ctx) {
 on("se", settingsMenu);
 
 const TOGGLE_BACK = { require_contact: filtersMenu, ai_region: filtersMenu, keep_original: filtersMenu, holidays_enabled: (c) => holidaysMenu(c) };
-const TOGGLES = new Set(["smart_hours", "paused", "require_contact", "ai_region", "keep_original", "holidays_enabled", "juma_enabled", "ai_enabled"]);
+const TOGGLES = new Set(["smart_hours", "day_lists", "auto_limit", "cross_promo", "paused", "require_contact", "ai_region", "keep_original", "holidays_enabled", "juma_enabled", "ai_enabled"]);
 on("tg:", async (ctx, [key]) => {
   if (!TOGGLES.has(key)) return ctx.answer();
   if (key === "ai_enabled" && ctx.db.get("ai_enabled")) {

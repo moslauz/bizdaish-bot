@@ -8,6 +8,7 @@ import { localDayStart, postLink } from "./publisher.js";
 import { REGIONS, rname } from "./regions.js";
 import { fmtSum, matches, NOT_HIDDEN, seekerRegions, vacancyCard } from "./seekers.js";
 import { Bot, kb } from "./tg.js";
+import { adSlotText, runAdOrder } from "./adorder.js";
 
 export const SERVICES = {
   pin: { name: "📌 Kanalda tepaga qadash (24 soat)", short: "📌 Pin 24 soat", price: 30000,
@@ -22,6 +23,9 @@ export const SERVICES = {
     about: "Eng ko'p nomzod uchun: hammasi birga, alohida olgandan arzonroq." },
 };
 export const BRAND = { price: 300000, jobs: 15, pins: 3 };
+
+/** Buyurtma nomi (hisob va xabarlar uchun). */
+export const orderName = (o) => (o.kind === "brand" ? "⭐ Brend paket" : o.kind === "ad" ? "📣 Reklama" : SERVICES[o.kind]?.name || o.kind);
 
 export const price = (db, kind) => {
   const p = db.get("emp_prices") || {};
@@ -286,10 +290,21 @@ async function onReceipt(ctx, s, msg, st) {
   await db.run("UPDATE orders SET status='check', receipt=? WHERE id=?", photo, o.id);
   const e = await getEmployer(db, ctx.userId);
   const j = o.job_id ? await db.one("SELECT text FROM emp_jobs WHERE id=?", o.job_id) : null;
-  const caption = [`💳 <b>To'lov cheki</b> — buyurtma #${o.id}`, `${o.kind === "brand" ? "⭐ Brend paket" : SERVICES[o.kind].name}: <b>${fmtSum(o.price)}</b>`,
+  const adm = o.kind === "ad" ? JSON.parse(o.meta || "{}") : null;
+  const caption = [`💳 <b>To'lov cheki</b> — buyurtma #${o.id}`, `${orderName(o)}: <b>${fmtSum(o.price)}</b>`,
+    adm ? `Reklama: ${adm.ch.length} ta kanal, ${adSlotText(adm.at)}${adm.pin ? ", pin 24 soat" : ""}${adm.ai === "ai_skip" ? " · ⚠️ AI tekshira olmadi — postni o'zingiz ko'ring" : ""}` : "",
     `Kimdan: <a href="tg://user?id=${o.user_id}">${o.user_id}</a>${e?.company ? " · " + esc(e.company) : ""}`, j ? `E'lon: ${esc(F.firstLine(j.text).slice(0, 60))}` : ""].filter(Boolean).join("\n");
   const markup = kb([[["✅ To'lov keldi", `pay:ok:${o.id}`], ["❌ Kelmadi", `pay:no:${o.id}`]]]);
   let delivered = 0;
+  // reklama: admin postning o'zini ham ko'rsin
+  if (adm) {
+    for (const id of app.admins()) {
+      try {
+        if (adm.photo) await ctx.bot.call("sendPhoto", { chat_id: id, photo: adm.photo, caption: adm.text.slice(0, 1024), parse_mode: "HTML" });
+        else await ctx.bot.send(id, adm.text);
+      } catch { /* */ }
+    }
+  }
   for (const id of app.admins()) {
     try {
       await ctx.bot.call(msg.photo ? "sendPhoto" : "sendDocument", { chat_id: id, [msg.photo ? "photo" : "document"]: photo, caption, parse_mode: "HTML", reply_markup: markup });
@@ -323,6 +338,15 @@ export async function runOrder(app, orderId) {
   const { db } = app;
   const o = await db.one("SELECT * FROM orders WHERE id=?", orderId);
   if (!o || o.status !== "paid") return;
+  if (o.kind === "ad") {
+    let r;
+    try { r = await runAdOrder(app, o); } catch (e) {
+      await app.notify(`⚠️ Buyurtma #${orderId}: reklamani rejalashtirib bo'lmadi (${esc(e.message)}). Uni «💰 Reklama» bo'limida qo'lda yarating.`);
+      return;
+    }
+    await tellEmployer(app, o.user_id, `✅ <b>To'lov tasdiqlandi</b> — reklama ${adSlotText(r.at)} da chiqadi${r.moved ? " (tanlangan vaqt band bo'lib qolgani uchun eng yaqin bo'sh vaqtga o'tkazildi)" : ""}. Chiqqach va 24 soatdan keyin natijasini yuboraman.`);
+    return;
+  }
   if (o.kind === "brand") {
     const p = db.get("emp_brand") || {};
     const e = await getEmployer(db, o.user_id);
@@ -418,7 +442,22 @@ export async function employerTick(app, sbot, budget = 15) {
     const left = o.kind === "all" && (await db.one("SELECT status FROM orders WHERE id=?", o.id)).status === "running";
     await db.run(`UPDATE orders SET unpin_at=NULL${left ? "" : ", status='done'"} WHERE id=?`, o.id);
   }
-  // 5) brend paket tugashiga 3 kun qoldi
+  // 5) reklama chiqdi / 24 soatlik natija
+  for (const o of await db.all("SELECT * FROM orders WHERE kind='ad' AND status IN ('running','aired') LIMIT 5")) {
+    const m = JSON.parse(o.meta || "{}");
+    const ad = m.ad_id ? await db.one("SELECT status, start_at FROM ads WHERE id=?", m.ad_id) : null;
+    if (!ad) continue;
+    if (o.status === "running" && ["running", "done"].includes(ad.status)) {
+      const pubs = await db.all("SELECT a.message_id, c.username, c.title FROM ad_publications a JOIN channels c ON c.chat_id=a.channel_id WHERE a.ad_id=?", m.ad_id);
+      await db.run("UPDATE orders SET status='aired' WHERE id=?", o.id);
+      await tellEmployer(app, o.user_id, "📣 <b>Reklamangiz chiqdi!</b> 24 soatdan keyin ko'rishlar sonini yuboraman.",
+        kb(pubs.filter((p) => p.username).slice(0, 8).map((p) => [[`👁 ${p.title}`, `https://t.me/${p.username}/${p.message_id}`]])));
+    } else if (o.status === "aired" && now() - ad.start_at > 24 * 3600 && app.jobs) {
+      await db.run("UPDATE orders SET status='done' WHERE id=?", o.id);
+      await tellEmployer(app, o.user_id, (await app.jobs.adReport(m.ad_id)).replace(/Reklama hisoboti #\d+/, "Reklamangiz natijasi"));
+    }
+  }
+  // 6) brend paket tugashiga 3 kun qoldi
   for (const e of await db.all("SELECT * FROM employers WHERE verified=1 AND brand_until BETWEEN ? AND ? AND COALESCE(reminded,0)<brand_until LIMIT 3", now(), now() + 3 * 86400)) {
     await db.run("UPDATE employers SET reminded=brand_until WHERE user_id=?", e.user_id);
     await tellEmployer(app, e.user_id, `⭐ Brend paketingiz ${new Date(e.brand_until * 1000).toISOString().slice(0, 10)} da tugaydi. Uzaytirish uchun:`, kb([[["⭐ Uzaytirish", "emb"]]]));

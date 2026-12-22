@@ -9,6 +9,25 @@ import { detectRegions, REGION_BY_SLUG, REGIONS, rname } from "./regions.js";
 import { norm, searchText, stem } from "./stext.js";
 import { Bot, kb, TgError } from "./tg.js";
 import { contactsOf, OUTCOMES, salaryLine, similarPosts, simLabel } from "./seekextra.js";
+import { kmBetween, PLACE_BY_KEY, placeInText } from "./geo.js";
+import { warnLine } from "./phonerep.js";
+
+/** Foydalanuvchi joyi: joylashuv yuborgan bo'lsa — aniq nuqta, aks holda tanlangan tuman markazi. */
+export function seekerPoint(s) {
+  if (!s) return null;
+  if (s.lat != null && s.lon != null) return { lat: s.lat, lon: s.lon, name: PLACE_BY_KEY[s.near]?.name || null };
+  const p = PLACE_BY_KEY[s.near];
+  return p ? { lat: p.lat, lon: p.lon, name: p.name } : null;
+}
+
+/** Vakansiya joyi (matndan) va foydalanuvchigacha masofa. */
+export function nearInfo(s, post) {
+  const me = seekerPoint(s);
+  if (!me) return null;
+  const pl = placeInText(post.stext || "", [post.region]);
+  if (!pl) return null;
+  return { place: pl, km: Math.round(kmBetween(me, pl)) };
+}
 
 export { norm, searchText, stem };
 
@@ -171,6 +190,8 @@ export async function vacancyCard(app, post, seeker, { mode = "notif", pos = 0, 
     lines.push(`💼 <b>${esc(String(d.title || d.profession || "Vakansiya").slice(0, 100))}</b>`);
     if (d.salary_text) lines.push(`💰 ${esc(String(d.salary_text).slice(0, 80))}`);
     lines.push(`📍 ${esc(String(d.location || rname(post.region)).slice(0, 80))}`);
+    const ni = seeker && !closed ? nearInfo(seeker, post) : null;
+    if (ni && ni.km <= 30) lines.push(ni.km <= 3 ? `🏠 <b>Sizga yaqin</b> — ${esc(ni.place.name)}` : `🚶 Sizdan ~${ni.km} km (${esc(ni.place.name)})`);
     if (d.employer) lines.push(`🏢 ${esc(String(d.employer).slice(0, 80))}`);
     if (d.schedule) lines.push(`🕘 ${esc(String(d.schedule).slice(0, 80))}`);
     if (!closed) {
@@ -182,7 +203,13 @@ export async function vacancyCard(app, post, seeker, { mode = "notif", pos = 0, 
     text = lines.join("\n") + footer;
   } else {
     const sl = await salaryLine(app, post, d).catch(() => "");
-    text = `🕒 ${ago(post.created_at)}${sl ? "\n" + sl : ""}\n\n` + fullText(db, post, d, false, footer.length + 120 + sl.length) + footer;
+    const ni = seeker ? nearInfo(seeker, post) : null;
+    const nl = ni && ni.km <= 30 ? (ni.km <= 3 ? `\n🏠 <b>Sizga yaqin</b> — ${esc(ni.place.name)}` : `\n🚶 Sizdan ~${ni.km} km (${esc(ni.place.name)})`) : "";
+    text = `🕒 ${ago(post.created_at)}${nl}${sl ? "\n" + sl : ""}\n\n` + fullText(db, post, d, false, footer.length + 120 + sl.length + nl.length) + footer;
+  }
+  if (!closed) {
+    const w = await warnLine(db, post).catch(() => "");
+    if (w) text = w + "\n\n" + text;
   }
   if (mode === "closed") return { text, markup: undefined, link: !!link };
   const rows = [];
@@ -190,7 +217,8 @@ export async function vacancyCard(app, post, seeker, { mode = "notif", pos = 0, 
   const c = contactsOf(d);
   if (!closed && (c.users.length || c.phones.length)) rows.push([["📨 Murojaat qilish", `ap:${post.id}`]]);
   if (closed) rows.push([["🔁 O'xshash ochiq vakansiyalar", `sim:${post.id}`]]);
-  const share = shareUrl(db.get("seeker_username"), post, d);
+  // inline yoqilgan bo'lsa — istalgan chatga kartochka bo'lib ulashiladi; aks holda havola
+  const share = (db.get("seeker_webhook") || {}).inline ? { switch_inline_query: `v${post.id}` } : shareUrl(db.get("seeker_username"), post, d);
   const rate = [["👍 Mos", `l:${post.id}`], ["👎 Mos emas", `x:${post.id}`]];
   if (mode === "list") {
     if (!closed) rows.push(share ? [...rate, ["📤 Ulashish", share]] : rate);
@@ -208,7 +236,7 @@ export async function vacancyCard(app, post, seeker, { mode = "notif", pos = 0, 
  * Vakansiyalar ro'yxati (faqat id va kasb kaliti — ko'rishda bitta-bittadan o'qiladi).
  * Qiziqishlarga mos kelganlar birinchi, «mos emas» deb belgilangan kasblar chiqarilmaydi.
  */
-export async function buildList(db, { regions = [], words = [], likes = [], dislikes = [], days = SEARCH_DAYS, since = null }, limit = 100) {
+export async function buildList(db, { regions = [], words = [], likes = [], dislikes = [], days = SEARCH_DAYS, since = null, near = null }, limit = 100, sqlLimit = 400) {
   const where = [`p.status IN ${ACCEPTED}`, "p.data_json IS NOT NULL", "p.created_at>=?", NOT_HIDDEN];
   const params = [since ?? now() - days * 86400];
   if (regions.length) {
@@ -217,16 +245,23 @@ export async function buildList(db, { regions = [], words = [], likes = [], disl
   }
   for (const w of words) { where.push("p.stext LIKE ?"); params.push(`%${w}%`); }
   const rows = await db.all(`SELECT p.id, p.profession, json_extract(p.data_json, '$.title') AS title, p.stext, p.created_at FROM posts p
-    WHERE ${where.join(" AND ")} ORDER BY p.created_at DESC LIMIT 400`, ...params);
+    WHERE ${where.join(" AND ")} ORDER BY p.created_at DESC LIMIT ${Number(sqlLimit) || 400}`, ...params);
   const dis = new Set(dislikes);
   const items = [];
   for (const r of rows) {
     const key = profKey(r.profession, r.title);
     const liked = likes.some((w) => (r.stext || "").includes(w));
     if (!words.length && !liked && dis.has(key)) continue;
-    items.push({ id: r.id, key, liked });
+    // yaqin ish: 3 km ichida — eng oldinda, 8 km ichida — keyin (qiziqishga mos kelganlardan keyin)
+    let far = 2;
+    if (near) {
+      const pl = placeInText(r.stext || "", regions.length ? regions : null);
+      const d = pl ? kmBetween(near, pl) : Infinity;
+      far = d <= 3 ? 0 : d <= 8 ? 1 : 2;
+    }
+    items.push({ id: r.id, key, liked, far });
   }
-  if (!words.length) items.sort((a, b) => b.liked - a.liked);
+  if (!words.length || near) items.sort((a, b) => (words.length ? 0 : b.liked - a.liked) || a.far - b.far);
   return items.slice(0, limit).map((x) => [x.id, x.key]);
 }
 

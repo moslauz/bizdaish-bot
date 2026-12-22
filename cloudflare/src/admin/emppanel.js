@@ -1,6 +1,6 @@
 // Admin panel: ish beruvchilar — e'lonlarni tekshirish, to'lovlar, narxlar va to'lov rekviziti.
 import { now } from "../db.js";
-import { approveJob, BRAND, confirmOrder, price, rejectJob, SERVICES } from "../employer.js";
+import { approveJob, BRAND, confirmOrder, orderName, price, rejectJob, SERVICES } from "../employer.js";
 import { localDayStart, localNow } from "../publisher.js";
 import { rname } from "../regions.js";
 import { fmtSum } from "../seekers.js";
@@ -13,7 +13,7 @@ async function empView(ctx, note = "") {
   const st = await db.one(`SELECT (SELECT COUNT(*) FROM employers) AS emp, (SELECT COUNT(*) FROM employers WHERE verified=1 AND brand_until>?) AS brand,
     (SELECT COUNT(*) FROM emp_jobs WHERE created_at>=?) AS jobs, (SELECT COUNT(*) FROM emp_jobs WHERE status='review') AS review,
     (SELECT COUNT(*) FROM orders WHERE status='check') AS chk,
-    (SELECT COALESCE(SUM(price),0) FROM orders WHERE status IN ('paid','running','pinned','done') AND paid_at>=?) AS income`, now(), month, month);
+    (SELECT COALESCE(SUM(price),0) FROM orders WHERE status IN ('paid','running','pinned','aired','done') AND paid_at>=?) AS income`, now(), month, month);
   const bot = db.get("seeker_username");
   const pay = String(db.get("emp_pay_info") || "").trim();
   const lines = ["🏢 <b>Ish beruvchilar</b>", "",
@@ -26,13 +26,14 @@ async function empView(ctx, note = "") {
   return ctx.show(lines.join("\n"), kb([
     [[`⏳ Tekshiruv (${st.review})`, "epr"], [`💳 To'lovlar (${st.chk})`, "epp"]],
     [["💵 Narxlar", "epx"], ["💳 To'lov rekviziti", "epi"]],
+    [["📣 Reklama qabul qilish: " + (db.get("ad_selfserve") === false ? "❌" : Number(db.get("ad_price_per_1000")) > 0 ? "✅" : "⚠️ narx yo'q"), "ept:ad_selfserve"]],
     [["Bo'lim: " + (db.get("employer_enabled") === false ? "❌" : "✅"), "ept:employer_enabled"], ["Pullik: " + (db.get("emp_paid") === false ? "❌" : "✅"), "ept:emp_paid"]],
     back("sk"),
   ]));
 }
 on("ep", (ctx) => empView(ctx));
 on("ept:", async (ctx, [key]) => {
-  if (!["employer_enabled", "emp_paid"].includes(key)) return ctx.answer();
+  if (!["employer_enabled", "emp_paid", "ad_selfserve"].includes(key)) return ctx.answer();
   await ctx.db.set(key, ctx.db.get(key) === false);
   return empView(ctx);
 });
@@ -77,7 +78,7 @@ on("epp", async (ctx) => {
   const lines = ["💳 <b>Tekshirilmagan to'lovlar</b>", "<i>Chek rasmi ish izlovchilar botiga keladi. Pulingiz kelganini tekshirib, tasdiqlang.</i>", ""];
   const btns = [];
   for (const o of rows) {
-    lines.push(`#${o.id} · ${o.kind === "brand" ? "⭐ Brend paket" : SERVICES[o.kind]?.short || o.kind} · <b>${fmtSum(o.price)}</b>${o.company ? " · " + esc(o.company) : ""}`);
+    lines.push(`#${o.id} · ${o.kind === "brand" ? "⭐ Brend paket" : o.kind === "ad" ? "📣 Reklama" : SERVICES[o.kind]?.short || o.kind} · <b>${fmtSum(o.price)}</b>${o.company ? " · " + esc(o.company) : ""}`);
     btns.push([[`✅ #${o.id} keldi`, `epo:ok:${o.id}`], [`❌ #${o.id} kelmadi`, `epo:no:${o.id}`]]);
   }
   return ctx.show(lines.join("\n"), kb([...btns, back("ep")]));

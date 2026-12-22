@@ -7,10 +7,13 @@ import { regionByLocation } from "./geo.js";
 import { REGIONS, rname } from "./regions.js";
 import {
   buildList, checkSubs, fmtSum, getSeeker, learn, logQuery, NOT_HIDDEN, parseQuery, profKey, pushList, saveSeeker, seekerDislikes,
-  seekerRegions, seekerWords, vacancyCard,
+  seekerPoint, seekerRegions, seekerWords, vacancyCard,
 } from "./seekers.js";
+import { PLACE_BY_KEY, placeByLocation, placesIn } from "./geo.js";
 import { Bot, kb, TgError } from "./tg.js";
 import { EMPLOYER_INPUTS, employerCallback, employerCard } from "./employer.js";
+import { markPhones, phonesOf } from "./phonerep.js";
+import { AD_INPUTS, adCallback, adsOn } from "./adorder.js";
 import {
   applyText, contactsOf, ivTypeFor, ivTypeText, IV_TYPES, logApply, OUTCOMES, resumeText, salaryByProfession, salaryOverview, similarPosts,
   simLabel, USEFUL,
@@ -100,6 +103,11 @@ export function seekerBot(app) {
 export async function handleSeekerUpdate(app, update) {
   const sb = seekerBot(app);
   if (!sb) return;
+  if (update.inline_query) {
+    if (app.db.get("seeker_enabled") === false) return;
+    const { onInline } = await import("./inline.js");
+    return onInline(app, sb, update.inline_query);
+  }
   if (update.my_chat_member) {
     const st = update.my_chat_member.new_chat_member?.status;
     const uid = update.my_chat_member.chat?.id;
@@ -253,8 +261,18 @@ async function onLocation(ctx, s, loc) {
   if (!slug) {
     return ctx.card("📍 Joylashuvingiz O'zbekistondan tashqarida ko'rinyapti. Viloyatni tanlang:", kb(regionGrid([], "r1:")));
   }
-  await saveSeeker(ctx.db, ctx.userId, { regions: slug, sub_ok_at: null });
-  s.regions = slug;
+  // aniq joy ham saqlanadi — yaqin ishlar oldinga chiqadi
+  const pl = placeByLocation(loc.latitude, loc.longitude);
+  const st0 = await ctx.state();
+  if (st0.nearOnly) {
+    await saveSeeker(ctx.db, ctx.userId, { lat: loc.latitude, lon: loc.longitude, near: pl?.key || null });
+    Object.assign(s, { lat: loc.latitude, lon: loc.longitude, near: pl?.key || null });
+    await ctx.setState({ nearOnly: null });
+    ctx.preferEdit = true;
+    return settingsCard(ctx, s, `📍 Joylashuv saqlandi${pl ? ` (${esc(pl.name)} yaqini)` : ""} — yaqin ishlar oldinda chiqadi.`);
+  }
+  await saveSeeker(ctx.db, ctx.userId, { regions: slug, sub_ok_at: null, lat: loc.latitude, lon: loc.longitude, near: pl?.key || null });
+  Object.assign(s, { regions: slug, lat: loc.latitude, lon: loc.longitude, near: pl?.key || null });
   const st = await ctx.state();
   ctx.preferEdit = true;
   return gate(ctx, s, st.pending, `📍 Viloyatingiz: <b>${esc(rname(slug))}</b> (o'zgartirish — ⚙️ Sozlamalarda)`);
@@ -287,10 +305,10 @@ async function makeList(ctx, s, spec) {
   const regs = spec.all ? [] : seekerRegions(s).filter((r) => r !== "butun");
   if (spec.kind === "q") {
     const q = parseQuery(spec.q);
-    return buildList(ctx.db, { regions: q.regions.length ? q.regions : regs, words: q.words });
+    return buildList(ctx.db, { regions: q.regions.length ? q.regions : regs, words: q.words, near: seekerPoint(s) });
   }
   if (spec.kind === "one" || spec.kind === "sim") return spec.ids;
-  return buildList(ctx.db, { regions: regs, likes: seekerWords(s), dislikes: seekerDislikes(s) });
+  return buildList(ctx.db, { regions: regs, likes: seekerWords(s), dislikes: seekerDislikes(s), near: seekerPoint(s) });
 }
 
 function listLabel(s, L) {
@@ -442,13 +460,14 @@ async function settingsCard(ctx, s, note = "") {
   const digest = ctx.db.get("seeker_digest_time") || "19:00";
   const lines = [note, note ? "" : null, "⚙️ <b>Sozlamalar</b>", "",
     `📍 Viloyat: <b>${esc(regionLabel(s))}</b>`,
+    `🏠 Yaqin joy: ${s.lat != null ? "📍 joylashuvim" + (PLACE_BY_KEY[s.near] ? ` (${esc(PLACE_BY_KEY[s.near].name)})` : "") : PLACE_BY_KEY[s.near] ? esc(PLACE_BY_KEY[s.near].name) : "tanlanmagan"} <i>(yaqin ishlar oldinda)</i>`,
     `💼 Qiziqishlar: ${words.length ? esc(words.join(", ")) : "hali yo'q"} <i>(👍 bossangiz o'zi qo'shiladi)</i>`,
     `💰 Eng kam maosh: ${s.min_salary ? fmtSum(s.min_salary) : "farqi yo'q"}`,
     `🔔 Xabarlar: <b>${notifyLabel(s)}</b>`,
     s.active && s.mode !== "daily" ? `<i>Kuniga ${ctx.db.get("seeker_instant_cap") || 3} tagacha eng mosi darhol, qolgani ${digest} da bitta ro'yxatda.</i>`
       : s.active ? `<i>Har kuni ${digest} da bitta ro'yxat.</i>` : null,
   ].filter((x) => x != null);
-  const rows = [[["📍 Viloyat", "rg"], ["💰 Maosh", "ms"]], [[`🔔 Xabarlar: ${notifyLabel(s)} ▸`, "nt"]]];
+  const rows = [[["📍 Viloyat", "rg"], ["🏠 Yaqin joy", "nr"]], [["💰 Maosh", "ms"], [`🔔 ${notifyLabel(s)} ▸`, "nt"]]];
   if (words.length || seekerDislikes(s).length) rows.push([["🧹 Qiziqishlarni tozalash", "kc"]]);
   rows.push([["📄 Rezyume", "rz0"], ["ℹ️ Yordam", "hp"]], [["🗑 Ma'lumotlarimni o'chirish", "del"]], [["⬅️ Vakansiyalarga", "bk"]]);
   return ctx.card(lines.join("\n"), kb(rows));
@@ -462,6 +481,7 @@ function helpCard(ctx) {
 async function onCallback(ctx, s, data) {
   const [key, ...args] = data.split(":");
   if (await employerCallback(ctx, s, key, args)) return;
+  if (await adCallback(ctx, s, key, args)) return;
   switch (key) {
     case "noop": return ctx.answer();
     case "r1": {
@@ -595,6 +615,27 @@ async function onCallback(ctx, s, data) {
     // ---- menyu
     case "mn": return menuCard(ctx, s);
     case "inv": return inviteCard(ctx, s);
+    case "nr": {
+      const reg = seekerRegions(s).find((r) => r !== "butun");
+      const pls = reg ? placesIn(reg) : [];
+      const rows = [];
+      for (let i = 0; i < pls.length; i += 3) rows.push(pls.slice(i, i + 3).map((p) => [(s.near === p.key && s.lat == null ? "✅ " : "") + p.name, `nrs:${p.key}`]));
+      rows.push([["📍 Joylashuvimni yuborish", "nrl"]], [["Farqi yo'q", "nrs:-"]], [["⬅️ Orqaga", "st"]]);
+      return ctx.card("🏠 <b>Qayerda ishlash qulay?</b>\nShahar yoki tumanni tanlang — o'sha joydagi ishlar ro'yxatda oldinda chiqadi va kartochkada masofa ko'rinadi.", kb(rows));
+    }
+    case "nrs": {
+      const key = args[0] === "-" ? null : PLACE_BY_KEY[args[0]] ? args[0] : null;
+      Object.assign(s, { near: key, lat: null, lon: null });
+      await saveSeeker(ctx.db, ctx.userId, { near: key, lat: null, lon: null });
+      await ctx.setState({ list: null });
+      return settingsCard(ctx, s, key ? `🏠 Saqlandi: ${esc(PLACE_BY_KEY[key].name)}` : "🏠 Joy tanlovi olib tashlandi.");
+    }
+    case "nrl": {
+      const hint = await ctx.reply("📍 Pastdagi tugma orqali joylashuvingizni yuboring 👇", {
+        keyboard: [[{ text: "📍 Joylashuvimni yuborish", request_location: true }]], resize_keyboard: true, one_time_keyboard: true });
+      await ctx.setState({ nearOnly: 1, kbmsg: hint.message_id, list: null });
+      return ctx.answer();
+    }
     // ---- murojaat
     case "ap": return applyCard(ctx, s, Number(args[0]));
     case "ao": return applyOutcome(ctx, s, args[0], Number(args[1]));
@@ -674,6 +715,7 @@ async function menuCard(ctx, s) {
   const rows = [[["📋 Vakansiyalar", "fd"], ["🔎 Qidirish", "s"]], [["💰 Maoshlar", "mx"], ["📚 Foydali", "fy"]],
     [["📄 Rezyume", "rz0"], ["⚙️ Sozlamalar", "st"]], [["👥 Do'stlarni taklif qilish", "inv"]]];
   if (ctx.db.get("employer_enabled") !== false) rows.push([["🏢 Ish beruvchilar uchun", "em"]]);
+  if (adsOn(ctx.db)) rows.push([["📣 Kanallarda reklama", "rk0"]]);
   rows.push([["ℹ️ Yordam", "hp"]]);
   return ctx.card("☰ <b>Menyu</b>", kb(rows));
 }
@@ -748,6 +790,7 @@ async function usefulCard(ctx, s) {
 // ------------------------------------------------------------------ matn kiritish (rezyume)
 const INPUTS = {
   ...EMPLOYER_INPUTS,
+  ...AD_INPUTS,
   mx_q: async (ctx, s, msg) => {
     await ctx.setState({ action: null });
     const t = await salaryByProfession(ctx.db, String(msg.text || ""));
@@ -833,6 +876,8 @@ async function complain(ctx, s, postId) {
   const r = await ctx.db.run("INSERT OR IGNORE INTO complaints(post_id, user_id, at) VALUES(?,?,?)", postId, ctx.userId, now());
   await ctx.answer("Rahmat! Shikoyatingiz adminga yuborildi.", true);
   if (!r.changes) return;
+  const pp = await ctx.db.one("SELECT phones_key FROM posts WHERE id=?", postId);
+  await markPhones(ctx.app, phonesOf(pp), "complaint", postId).catch(() => {});
   const n = (await ctx.db.one("SELECT COUNT(*) AS c FROM complaints WHERE post_id=? AND resolved=0", postId)).c;
   if (n !== 1 && n !== 3) return;
   const post = await ctx.db.one("SELECT * FROM posts WHERE id=?", postId);

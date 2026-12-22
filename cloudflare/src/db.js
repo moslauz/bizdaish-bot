@@ -183,6 +183,14 @@ export const SCHEMA = [
     price INTEGER NOT NULL, status TEXT NOT NULL, receipt TEXT, cursor INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0,
     unpin_at INTEGER, created_at INTEGER NOT NULL, paid_at INTEGER)`,
   `CREATE INDEX IF NOT EXISTS orders_st ON orders(status)`,
+  // potensial mijozlar (manbalarda ko'p e'lon beradigan ish beruvchilar, telefon bo'yicha)
+  `CREATE TABLE IF NOT EXISTS leads (phone TEXT PRIMARY KEY, name TEXT, tg TEXT, regions TEXT NOT NULL DEFAULT '', vac INTEGER NOT NULL DEFAULT 0,
+    rep INTEGER NOT NULL DEFAULT 0, titles TEXT, sal INTEGER, last_at INTEGER, score INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'yangi',
+    note TEXT, status_at INTEGER, updated_at INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS leads_score ON leads(status, score)`,
+  // raqam obro'si: shikoyat va firibgarlik hodisalari, admin qarori (suspect | trusted | blocked)
+  `CREATE TABLE IF NOT EXISTS phone_rep (phone TEXT PRIMARY KEY, scams INTEGER NOT NULL DEFAULT 0, complaints INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT '', flagged_at INTEGER, updated_at INTEGER)`,
   // kasb × viloyat maosh statistikasi (kuniga bir marta qayta hisoblanadi)
   `CREATE TABLE IF NOT EXISTS salary_stats (key TEXT NOT NULL, region TEXT NOT NULL, name TEXT, n INTEGER NOT NULL,
     p25 INTEGER, med INTEGER, p75 INTEGER, at INTEGER, PRIMARY KEY (key, region))`,
@@ -259,7 +267,11 @@ export class DB {
       // do'st taklifi: kim taklif qilgan, hisoblanganmi (obuna bo'lgach), taklif qilganlar soni
       "ALTER TABLE seekers ADD COLUMN ref_by INTEGER", "ALTER TABLE seekers ADD COLUMN ref_ok INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE seekers ADD COLUMN ref_n INTEGER NOT NULL DEFAULT 0",
-      "CREATE INDEX IF NOT EXISTS seekers_ref ON seekers(ref_by)"]) {
+      "CREATE INDEX IF NOT EXISTS seekers_ref ON seekers(ref_by)",
+      // yaqin ish: tanlangan shahar/tuman va joylashuv
+      "ALTER TABLE orders ADD COLUMN meta TEXT",
+      "ALTER TABLE ai_providers ADD COLUMN fail_streak INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE seekers ADD COLUMN near TEXT", "ALTER TABLE seekers ADD COLUMN lat REAL", "ALTER TABLE seekers ADD COLUMN lon REAL"]) {
       try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
     }
     const cnt = await this.one("SELECT COUNT(*) AS c FROM wordlists");

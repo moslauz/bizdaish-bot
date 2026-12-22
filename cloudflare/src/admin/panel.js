@@ -32,6 +32,8 @@ async function status(ctx) {
   let aiState = aiOn ? (app.ai.available ? "✅ " + esc(app.ai.label) : "❌ AI qo'shilmagan") : "⏸ o'chirilgan";
   const streak = db.get("ai_fail_streak") || 0;
   if (streak) aiState += ` (ketma-ket xatolar: ${streak})`;
+  const aiw = await db.one("SELECT COUNT(*) AS n, SUM(last_ok_at>=?) AS ok FROM ai_providers WHERE active=1", now() - 6 * 3600);
+  if (aiOn && aiw?.n) aiState += ` · 6 soatda ishlagan: ${aiw.ok || 0}/${aiw.n}`;
   const sched = db.get("sched_status");
   const lastRun = sched ? Math.max(0, now() - sched.at) : null;
   // baza o'qishlari (bugun, UTC kun)
@@ -55,6 +57,7 @@ async function status(ctx) {
   if (ch.c && !ch.ok) red.push(["Birorta kanalga post chiqmayapti", "Botni kanallarga qayta admin qiling (📢 Mening kanallarim)."]);
   else if (ch.c && ch.ok < ch.c) yellow.push([`${ch.c - ch.ok} ta kanalga post chiqmayapti`, "O'sha kanallarda bot adminligini tekshiring."]);
   if (aiOn && !app.ai.available) red.push(["AI ishlamayapti — postlar kutib turibdi", "🤖 AI xizmatlari → yangi bepul AI qo'shing."]);
+  else if (aiOn && aiw?.n && (aiw.ok || 0) < 2) yellow.push([`AI zaxirasi kam: ${aiw.ok || 0} ta ishlayapti`, "🤖 AI xizmatlari → 📚 Bepul AI'lar dan yana bittasini qo'shing."]);
   else if (streak >= 5) yellow.push(["AI tez-tez xato beryapti", "🤖 AI xizmatlarida zaxira AI qo'shing."]);
   if (lvl >= 2) red.push([`Baza limiti ${Math.round((me / b) * 100)}% — tejamkor rejim`, "Hech narsa qilish shart emas: 05:00 da o'zi tiklanadi."]);
   else if (lvl === 1) yellow.push([`Baza limiti ${Math.round((me / b) * 100)}%`, "Kuzatyapman, hozircha harakat shart emas."]);
@@ -412,7 +415,11 @@ onInput("ch_number", async (ctx, data, msg) => {
   const v = parseIntIn(msg.text, 0, 100000);
   if (!["interval_sec", "daily_limit"].includes(data.field)) return;
   await ctx.db.run(`UPDATE channels SET ${data.field}=? WHERE chat_id=?`, v || null, data.chat_id);
-  if (data.field === "daily_limit") await ctx.db.set("pub_full", {}); // limit oshirilsa — bugun yana joylay boshlaydi
+  if (data.field === "daily_limit") {
+    await ctx.db.set("pub_full", {}); // limit oshirilsa — bugun yana joylay boshlaydi
+    // avtomatik moslash uchun asos — admin qo'ygan qiymat
+    await ctx.db.set("auto_limit_base", { ...(ctx.db.get("auto_limit_base") || {}), [data.chat_id]: v || undefined });
+  }
   await ctx.clearState();
   await ctx.reply("✅ Saqlandi.", backToChannel(data.chat_id));
 });

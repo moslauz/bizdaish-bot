@@ -1,4 +1,5 @@
 // Admin panel: ish izlovchilar boti (token, holat, statistika, sozlamalar) va shikoyatlar.
+import { decidePhone } from "../phonerep.js";
 import { now } from "../db.js";
 import * as F from "../filters.js";
 import { removePosts } from "../remove.js";
@@ -98,6 +99,14 @@ onInput("seeker_token", async (ctx, data, msg) => {
 });
 
 // ------------------------------------------------------------------ shikoyatlar
+on("pr:", async (ctx, [op, ph]) => {
+  if (!["bl", "ok"].includes(op) || !/^\d{9}$/.test(ph)) return ctx.answer();
+  const n = await decidePhone(ctx.app, ph, op);
+  return ctx.show(op === "bl"
+    ? `🚫 <code>${ph}</code> qora ro'yxatga qo'shildi. Ushlab turilgan ${n} ta e'lon rad etildi; bu raqamli yangi e'lonlar joylanmaydi.`
+    : `✅ <code>${ph}</code> ishonchli deb belgilandi. Ushlab turilgan ${n} ta e'lon qayta tekshiruvga yuborildi.`);
+});
+
 on("cmp:", async (ctx, [op, id]) => {
   const postId = Number(id);
   const post = await ctx.db.one("SELECT * FROM posts WHERE id=?", postId);

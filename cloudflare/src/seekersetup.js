@@ -1,5 +1,8 @@
 // Ish izlovchilar botini sozlash: webhook, buyruqlar, tavsif.
-import { ALLOWED_UPDATES, sha256hex, webhookSecret } from "./app.js";
+import { sha256hex, webhookSecret } from "./app.js";
+
+// izlovchilar boti: inline qidiruv ham (BotFather'da /setinline yoqilgan bo'lsa ishlaydi)
+const SEEKER_UPDATES = ["message", "callback_query", "my_chat_member", "inline_query"];
 import { now } from "./db.js";
 import { Bot } from "./tg.js";
 
@@ -16,19 +19,19 @@ export async function ensureSeekerWebhook(app, force = false) {
   if (!token || !env.PUBLIC_URL) return null;
   const url = env.PUBLIC_URL.replace(/\/$/, "") + "/seeker";
   const secret = await seekerSecret(token);
-  const key = (await sha256hex(url + secret + "v2")).slice(0, 16);
+  const key = (await sha256hex(url + secret + "v3" + SEEKER_UPDATES.join(","))).slice(0, 16);
   const st = db.get("seeker_webhook") || {};
   if (!force && st.key === key && now() - (st.checked || 0) < 6 * 3600) return st;
   const bot = new Bot(token, app.fetch);
   try {
     const me = await bot.call("getMe");
-    await bot.call("setWebhook", { url, secret_token: secret, allowed_updates: ALLOWED_UPDATES, max_connections: 20 });
+    await bot.call("setWebhook", { url, secret_token: secret, allowed_updates: SEEKER_UPDATES, max_connections: 20 });
     if (force || st.key !== key) {
       await bot.call("setMyCommands", { commands: COMMANDS });
       try { await bot.call("setMyDescription", { description: DESCRIPTION }); } catch { /* */ }
       try { await bot.call("setMyShortDescription", { short_description: SHORT }); } catch { /* */ }
     }
-    const out = { key, checked: now(), ok: true, bot_username: me.username, error: null };
+    const out = { key, checked: now(), ok: true, bot_username: me.username, inline: !!me.supports_inline_queries, error: null };
     await db.set("seeker_webhook", out);
     await db.set("seeker_username", me.username);
     return out;

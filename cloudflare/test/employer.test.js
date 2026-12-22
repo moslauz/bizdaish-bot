@@ -127,3 +127,53 @@ test("ish beruvchi: e'lon → tekshiruv → kanal → natija; to'lov → xizmatl
   await admin(cbq(ADMIN, "ep"));
   assert.match(tg.calls.filter((c) => c.chat_id === ADMIN && c.token !== SEEK_TOKEN).at(-1).text, /Ish beruvchilar[\s\S]*brend paket: 1[\s\S]*tushum: <b>380 000 so'm[\s\S]*start=e/);
 });
+
+test("reklama botdan: kanal → vaqt → pin → post → halollik → chek → admin → rejalashtiriladi → chiqadi → hisobot", async () => {
+  const { env, tg, fetchImpl } = makeEnv();
+  const app = async () => makeApp(env, { fetchImpl });
+  const a = await app();
+  for (const [k, v] of [["admin_id", ADMIN], ["seeker_token", SEEK_TOKEN], ["seeker_username", "ish_bot"], ["seeker_require_sub", false],
+    ["night_start", "00:00"], ["night_end", "00:00"], ["juma_enabled", false], ["ai_enabled", false], ["holidays_enabled", false],
+    ["ad_price_per_1000", 20000], ["emp_pay_info", "Karta: test"]]) await a.db.set(k, v);
+  const t = Math.floor(Date.now() / 1000);
+  await a.db.run("INSERT INTO channels(chat_id, username, title, added_at) VALUES(?,?,?,?)", NAMANGAN, "bizdaish_namangan", "Bizda ish Namangan", t);
+  await a.db.set("own_subs", { "2026-12-01": { [NAMANGAN]: 5000 } });
+  const seeker = async (u) => handleSeekerUpdate(await app(), u);
+  const U = 8101;
+  const last = () => tg.calls.filter((c) => c.token === SEEK_TOKEN && c.chat_id === U && c.text).at(-1);
+  await seeker(msg(U, "/start e"));
+  await seeker(card(U, "mn"));
+  assert.ok(buttons(last()).some((b) => b.callback_data === "rk0"), "menyuda reklama");
+  await seeker(card(U, "rk0"));
+  assert.match(last().text, /Bizda ish Namangan — 5 000 obunachi, 100 000 so'm/);
+  await seeker(card(U, "rkn"));
+  await seeker(card(U, `rkc:${NAMANGAN}`));
+  await seeker(card(U, "rkt"));
+  const slot = buttons(last()).find((b) => b.callback_data?.startsWith("rks:")).callback_data;
+  await seeker(card(U, slot));
+  await seeker(card(U, "rkp:24"));
+  await seeker(msg(U, "Kazino va tikish — katta yutuq!"));
+  assert.match(last().text, /qoidalarimizga mos kelmadi|halollik/);
+  await seeker(msg(U, "Baraka Market — yangi filial ochildi! Chegirmalar 20%. Manzil: Namangan, Chorsu."));
+  assert.match(last().text, /Tekshiring[\s\S]*Narx: <b>150 000 so'm/);
+  await seeker(card(U, "rky"));
+  assert.match(last().text, /Buyurtma #1[\s\S]*Karta: test/);
+  await seeker({ update_id: 9, message: { message_id: 60, from: { id: U }, chat: { id: U, type: "private" }, date: 0, photo: [{ file_id: "CHEKAD" }] } });
+  // admin chek bilan birga reklama postining o'zini ham ko'radi
+  assert.ok(tg.calls.some((c) => c.token === SEEK_TOKEN && c.chat_id === ADMIN && /Baraka Market — yangi filial/.test(c.text || "")));
+  await seeker(card(ADMIN, "pay:ok:1", 99));
+  assert.match(last().text, /reklama .* da chiqadi/);
+  const ad = await a.db.one("SELECT * FROM ads");
+  assert.equal(ad.pin_hours, 24);
+  assert.equal(JSON.parse(ad.channels_json)[0], NAMANGAN);
+  // vaqti keldi — chiqadi, reklamachiga havola, 24 soatdan keyin hisobot
+  await a.db.run("UPDATE ads SET start_at=?", t - 60);
+  const b = await app();
+  await b.jobs.ads();
+  assert.ok(tg.calls.some((c) => c.method === "copyMessage" && c.chat_id === NAMANGAN));
+  await employerTick(await app(), new Bot(SEEK_TOKEN, fetchImpl));
+  assert.match(last().text, /Reklamangiz chiqdi/);
+  await a.db.run("UPDATE ads SET start_at=?", t - 25 * 3600);
+  await employerTick(await app(), new Bot(SEEK_TOKEN, fetchImpl));
+  assert.match(last().text, /Reklamangiz natijasi/);
+});

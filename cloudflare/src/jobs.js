@@ -12,6 +12,8 @@ import { channelDigest } from "./seekers.js";
 import { searchText } from "./stext.js";
 import { budgetOf, fmtK, utcDay } from "./usage.js";
 import { rebuildSalaryStats } from "./seekextra.js";
+import { rebuildLeads } from "./leads.js";
+import { autoLimits, dailyLists } from "./lists.js";
 
 export const HOLIDAYS = {
   ramazon_boshi: ["Ramazon oyining boshlanishi", 9, 1],
@@ -90,6 +92,12 @@ export class Jobs {
       ["learn", 3 * 3600, () => this.learner?.maintain()],
       ["digest", 300, () => this.channelDigests()],
       ["top10", 900, () => this.weeklyTop()],
+      ["leads", 86400, () => rebuildLeads(this.db)],
+      ["lists", 600, () => dailyLists(this)],
+      ["promo", 900, () => this.crossPromo()],
+      ["aihealth", 1800, () => this.aiHealth()],
+      ["weekly", 900, () => this.weeklyBusiness()],
+      ["autolim", 3600, () => autoLimits(this)],
       ["stext", 120, () => this.backfillSearch()],
       ["phones", 60, () => this.backfillPhones()],
       ["hours", 86400, () => this.hourWeights()],
@@ -442,6 +450,106 @@ export class Jobs {
       top.length ? `Ko'p qidirilgan: ${top.map((r) => esc(r.q)).join(", ")}` : ""].filter(Boolean).join("\n");
   }
 
+  /** AI zaxirasi: oxirgi 6 soatda javob bergan xizmatlar 2 tadan kam bo'lsa — adminga eslatma (12 soatda bir). */
+  async aiHealth() {
+    if (!this.db.get("ai_enabled")) return null;
+    const rows = await this.db.all("SELECT name, last_ok_at FROM ai_providers WHERE active=1");
+    const working = rows.filter((r) => r.last_ok_at && now() - r.last_ok_at < 6 * 3600);
+    if (working.length >= 2 || !rows.length) return working.length;
+    const names = working.map((r) => r.name).join(", ");
+    await this.notify([`🤖 <b>AI zaxirasi kam:</b> oxirgi 6 soatda ${working.length ? `faqat ${working.length} ta xizmat ishladi (${esc(names)})` : "birorta AI xizmati javob bermadi"}.`,
+      "Bitta xizmat to'xtasa, postlar kutib qoladi. Yana bitta bepul AI qo'shing: 🤖 AI xizmatlari → 📚 Bepul AI'lar (har birining kalitini olish qo'llanmasi bor)."].join("\n"),
+    "ai_backup", 12 * 3600);
+    return working.length;
+  }
+
+  /** Dushanba 09:00 dan keyin: haftalik biznes-hisobot — o'sish, kasblar, izlovchilar, ish beruvchilar, daromad. */
+  async weeklyBusiness() {
+    const t = localNow();
+    const week = `${t.y}-${Math.floor((localDayStart() / 86400 + 3) / 7)}`;
+    if (t.wd !== 0 || !pastTime(this.db.get("weekly_report_time") || "09:00") || this.db.get("biz_week") === week) return;
+    await this.db.set("biz_week", week);
+    await this.notify(await this.businessText());
+  }
+
+  async businessText() {
+    const db = this.db;
+    const w1 = now() - 7 * 86400, w2 = now() - 14 * 86400;
+    const fmt = (n) => String(Math.round(n || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+    const sign = (n) => (n > 0 ? `+${fmt(n)}` : n < 0 ? `−${fmt(-n)}` : "0");
+    const pct = (a, b) => (b ? ` (${a >= b ? "+" : "−"}${Math.abs(Math.round(((a - b) / b) * 100))}%)` : "");
+    const lines = ["📊 <b>Haftalik hisobot</b> — «Bizda ish»", ""];
+    // obunachilar
+    const hist = db.get("own_subs") || {};
+    const days = Object.keys(hist).sort();
+    const cur = hist[days.at(-1)] || {}, old = hist[days[Math.max(0, days.length - 8)]] || {};
+    const tot = (o) => Object.values(o).reduce((a, b) => a + (Number(b) || 0), 0);
+    if (days.length) lines.push(`👥 Obunachilar: <b>${fmt(tot(cur))}</b> (${sign(tot(cur) - tot(old))} hafta)`);
+    // postlar
+    const pub = await db.one("SELECT SUM(published_at>=?) AS a, SUM(published_at<?) AS b FROM publications WHERE published_at>=?", w1, w1, w2);
+    const listed = (await db.one("SELECT COALESCE(SUM(CAST(reason AS INTEGER)),0) AS n FROM events WHERE kind='listed' AND ts>=?", w1)).n;
+    lines.push(`📤 Kanallarga chiqdi: <b>${fmt(pub.a)}</b> post${pct(pub.a, pub.b)}${listed ? ` + ro'yxatlarda ${fmt(listed)} ta` : ""}`);
+    // kasblar
+    const prof = await db.all(`SELECT profession, COUNT(*) AS c FROM posts WHERE created_at>=? AND status IN ('queued','published','expired','closed') AND profession<>''
+      GROUP BY lower(profession) ORDER BY c DESC LIMIT 5`, w1);
+    if (prof.length) lines.push(`💼 Eng ko'p e'lon: ${prof.map((r) => `${esc(r.profession)} (${r.c})`).join(", ")}`);
+    const q = await db.all("SELECT q FROM seek_queries WHERE last_at>=? ORDER BY n DESC LIMIT 5", w1);
+    if (q.length) lines.push(`🔎 Eng ko'p qidirilgan: ${q.map((r) => esc(r.q)).join(", ")}`);
+    // izlovchilar boti
+    if (db.get("seeker_token")) {
+      const s = await db.one(`SELECT (SELECT COUNT(*) FROM seekers WHERE joined_at>=?) AS nw, (SELECT COUNT(*) FROM seekers WHERE last_seen>=?) AS act,
+        (SELECT COUNT(*) FROM seekers WHERE joined_at>=? AND ref_by IS NOT NULL) AS ref, (SELECT COUNT(*) FROM seek_apply WHERE at>=?) AS ap,
+        (SELECT COUNT(*) FROM seek_apply WHERE outcome='h' AND outcome_at>=?) AS hired`, w1, w1, w1, w1, w1);
+      lines.push("", `👤 <b>Izlovchilar boti:</b> +${fmt(s.nw)} yangi (do'st taklifi bilan ${fmt(s.ref)}), faol ${fmt(s.act)}`,
+        `📨 Murojaatlar: ${fmt(s.ap)} · 🎉 ishga kirganlar: ${fmt(s.hired)}`);
+    }
+    // ish beruvchilar va daromad
+    const e = await db.one(`SELECT (SELECT COUNT(*) FROM emp_jobs WHERE created_at>=?) AS jobs,
+      (SELECT COALESCE(SUM(price),0) FROM orders WHERE status IN ('paid','running','pinned','aired','done') AND paid_at>=?) AS inc,
+      (SELECT COALESCE(SUM(price),0) FROM orders WHERE status IN ('paid','running','pinned','aired','done') AND paid_at>=? AND paid_at<?) AS inc0,
+      (SELECT COUNT(*) FROM leads WHERE status='yangi') AS leads`, w1, w1, w2, w1);
+    lines.push("", `🏢 Ish beruvchilardan e'lonlar: ${fmt(e.jobs)} · 🎯 yangi potensial mijozlar: ${fmt(e.leads)}`,
+      `💵 Daromad: <b>${fmt(e.inc)} so'm</b>${e.inc0 ? pct(e.inc, e.inc0) : ""}`);
+    // texnik
+    const ai = await db.one("SELECT COUNT(*) AS n, SUM(last_ok_at>=?) AS ok FROM ai_providers WHERE active=1", now() - 6 * 3600);
+    const reads = await db.all("SELECT reads FROM usage ORDER BY day DESC LIMIT 7");
+    const avg = reads.length ? reads.reduce((a, r) => a + r.reads, 0) / reads.length : 0;
+    lines.push("", `⚙️ AI: ${ai.ok || 0}/${ai.n || 0} ishlayapti · baza: kuniga o'rtacha ${fmtK(avg)} o'qish`,
+      "<i>Raqiblar hisoboti — Kanal qidiruv botida (dushanba 10:00).</i>");
+    return lines.join("\n");
+  }
+
+  /** Chorshanba kunduzi har kanalda: «Bizda ish» kanallari ro'yxati (obunachilar, haftalik vakansiyalar) — o'zaro reklama. */
+  async crossPromo() {
+    const t = localNow();
+    if (this.db.get("cross_promo") === false || t.wd !== 2 || !pastTime(this.db.get("cross_promo_time") || "12:00")) return;
+    if (this.publisher.pauseReason()) return;
+    const done = this.db.get("cross_promo_done") || {};
+    const chans = await this.db.all("SELECT * FROM channels WHERE active=1 AND bot_ok=1 AND username IS NOT NULL ORDER BY title");
+    if (chans.length < 2) return;
+    const hist = this.db.get("own_subs") || {};
+    const subs = hist[Object.keys(hist).sort().at(-1)] || {};
+    const week = await this.db.all("SELECT channel_id, COUNT(*) AS n FROM publications WHERE published_at>=? GROUP BY channel_id", now() - 7 * 86400);
+    const wk = new Map(week.map((r) => [r.channel_id, r.n]));
+    const general = this.db.get("general_channel_id");
+    const bot = this.db.get("seeker_username");
+    for (const ch of chans) {
+      if (done[ch.chat_id] === t.date || this.left < 3) continue;
+      done[ch.chat_id] = t.date;
+      await this.db.set("cross_promo_done", done);
+      const lines = ["📢 <b>«Bizda ish» kanallari</b> — viloyatingizdagi ishlar alohida kanalda", ""];
+      for (const c of [...chans].sort((a, b) => (b.chat_id === general) - (a.chat_id === general))) {
+        const extra = [subs[c.chat_id] ? `${String(subs[c.chat_id]).replace(/\B(?=(\d{3})+(?!\d))/g, " ")} obunachi` : "", wk.get(c.chat_id) ? `haftada ${wk.get(c.chat_id)} ta vakansiya` : ""].filter(Boolean).join(" · ");
+        lines.push(`${c.chat_id === ch.chat_id ? "📍" : "•"} <a href="https://t.me/${c.username}">${esc(c.title)}</a>${extra ? ` — ${extra}` : ""}${c.chat_id === ch.chat_id ? " <i>(siz shu yerdasiz)</i>" : ""}`);
+      }
+      lines.push("", "Qarindosh va do'stlaringiz boshqa viloyatda ish qidirayotgan bo'lsa — shu postni ularga yuboring 🤝");
+      if (bot) lines.push(`🔎 Kasbingiz bo'yicha shaxsiy xabarlar: @${bot}`);
+      try {
+        await this.bot.send(ch.chat_id, lines.join("\n"), bot ? { reply_markup: kb([[["🔔 Menga mos ish", `https://t.me/${bot}?start=d`]]]) } : {});
+      } catch (e) { console.warn("promo", ch.chat_id, e.message); }
+    }
+  }
+
   /** Yakshanba kechqurun har kanalda: haftaning eng yuqori maoshli 10 ta (hali yopilmagan) vakansiyasi. */
   async weeklyTop() {
     const t = localNow();
@@ -537,7 +645,7 @@ export class Jobs {
       stmts.push(["UPDATE posts SET status=CASE WHEN EXISTS (SELECT 1 FROM publications WHERE post_id=?) THEN 'published' ELSE 'expired' END WHERE id=?", r.id, r.id]);
       stmts.push(["INSERT INTO events(ts, kind, region, source_id) VALUES(?,?,?,?)", now(), "expired", r.region, r.source_id]);
     }
-    stmts.push(["UPDATE posts SET status='expired' WHERE status IN ('unrouted','new') AND created_at<?", ttl]);
+    stmts.push(["UPDATE posts SET status='expired' WHERE status IN ('unrouted','new','hold') AND created_at<?", ttl]);
     await this.db.batch(stmts);
     for (const r of await this.db.all("SELECT region, COUNT(*) AS c FROM posts WHERE status='unrouted' GROUP BY region")) {
       await this.notify(`⚠️ <b>${rname(r.region)}</b> kanalga ulanmagan, ${r.c} ta post kutib turibdi.\n🔀 Yo'naltirish bo'limida ulang.`,

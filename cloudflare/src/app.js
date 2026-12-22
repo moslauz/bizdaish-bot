@@ -12,7 +12,7 @@ import { ensureSeekerWebhook } from "./seekersetup.js";
 import { Bot } from "./tg.js";
 import { budgetOf, fmtK, isLimitErr, usageLevel, utcDay } from "./usage.js";
 
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 16;
 export const ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member", "chat_member"];
 
 export async function sha256hex(s) {
@@ -53,7 +53,9 @@ export async function makeApp(env, { fetchImpl = fetch, cacheMs = 0 } = {}) {
   const poller = new Poller(db, processor, publisher, notify, fetchImpl);
   const admins = () => adminIds(env, db);
   const jobs = new Jobs(db, bot, notify, publisher, { fetchImpl, admins, kq: env.KQ, learner });
-  return { env, db, bot, notify, ai, learner, processor, publisher, poller, jobs, admins, fetch: (...a) => fetchImpl(...a) };
+  const app = { env, db, bot, notify, ai, learner, processor, publisher, poller, jobs, admins, fetch: (...a) => fetchImpl(...a) };
+  processor.app = app;
+  return app;
 }
 
 /** Webhook o'rnatilganini tekshiradi; kerak bo'lsa qayta o'rnatadi. */

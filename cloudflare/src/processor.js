@@ -3,6 +3,7 @@ import * as F from "./filters.js";
 import { AIError } from "./ai.js";
 import { LABEL_TEXT, labelOf } from "./learn.js";
 import { now } from "./db.js";
+import { hasSuspect, markPhones, phonesOf } from "./phonerep.js";
 import { searchText } from "./stext.js";
 import { stripSourceMentions } from "./formatter.js";
 import { cleanOriginal, textToTg, usernamesIn } from "./original.js";
@@ -177,6 +178,12 @@ export class Processor {
 
   async reject(post, code, detail = "") {
     const status = code === "duplicate" ? "duplicate" : "rejected";
+    // AI yoki qoida firibgarlik topdi — raqam obro'siga yoziladi
+    if (code === "scam" && this.app) {
+      // telefon kaliti hali yozilmagan bo'lishi mumkin (so'z filtri AI'dan oldin) — matndan olinadi
+      const phones = phonesOf({ phones_key: post.phones_key || F.phonesKey(F.extractPhones(post.raw_text || "")) });
+      if (phones.length) await markPhones(this.app, phones, "scam", post.id).catch((e) => console.warn("raqam", e.message));
+    }
     await this.db.run("UPDATE posts SET status=?, reject_reason=?, reject_detail=? WHERE id=?",
       status, code, (detail || "").slice(0, 300), post.id);
     await this.db.event(code === "duplicate" ? "duplicate" : "rejected", post.region, post.source_id, null, code);
@@ -305,6 +312,11 @@ export class Processor {
       await this.db.batch(pkey.split(",").map((ph) => ["INSERT OR IGNORE INTO post_phones(phone, post_id, created_at) VALUES(?,?,?)", ph, post.id, post.created_at || now()]));
     }
     if (await this.isDuplicate(post.id, thash, pkey, fkey)) { await this.reject(post, "duplicate"); return null; }
+    // shubhali raqam (admin qarorini kutyapti) — e'lon ushlab turiladi
+    if (pkey && await hasSuspect(this.db, pkey.split(","))) {
+      await this.db.run("UPDATE posts SET status='hold' WHERE id=?", post.id);
+      return null;
+    }
     // matni sal o'zgartirilgan qayta e'lon (AI'ga yubormasdan, limitni tejaydi)
     if (await this.similarDuplicate(post.id, text, phones)) { await this.reject(post, "duplicate", "o'xshash matn, bir xil telefon"); return null; }
     return { post, text, srcUsers, thash, pkey };
